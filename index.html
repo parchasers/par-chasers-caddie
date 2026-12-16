@@ -67,6 +67,7 @@ textarea{min-height:120px;font:13px/1.4 ui-monospace,Menlo,monospace}
 .step i{width:32px;height:32px;border-radius:50%;background:var(--chip);display:grid;place-items:center;font:700 15px Outfit,sans-serif;font-style:normal}
 .step.done i{background:var(--navy);color:#f1d68e}
 .hint{font-size:14px;color:var(--mut);margin:6px 0 0}
+.wxb{margin-top:14px;padding:12px;border-radius:12px;background:var(--chip)}
 </style>
 <main class="wrap" id="app"><p class="mut">Loading the caddie…</p></main>
 
@@ -174,6 +175,51 @@ const WEDGE=['pw','gw','sw','lw'],SCORING=['i7','i8','i9',...WEDGE];
 const CLOCK=[[0.87,'10:30'],[0.8,"10 o'clock"],[0.68,"9 o'clock"],[0.55,"8 o'clock"],[0.45,'7:30']];
 const blank=v=>v===''||v==null;
 
+/* ---------- live weather: your location, once, when you tap the button (Open-Meteo, same source as Par Chasers TX) ---------- */
+const PTS=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+const card16=d=>PTS[Math.round(((d%360)+360)%360/22.5)%16];
+const hhmm=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+/* which direction chip fits: wind FROM direction vs the way you're aiming (0° apart = straight into you) */
+function relDir(from,aim){const d=Math.abs(((from-aim)%360+540)%360-180);return d<=22.5?'into':d<=67.5?'intox':d<=112.5?'across':d<=157.5?'helpx':'help'}
+function getWx(){if(U.wxBusy)return;U.wxErr='';
+  if(!navigator.geolocation){U.wxErr="This browser can't share location. Type wind and temperature instead.";rerender();return}
+  U.wxBusy=true;rerender();
+  navigator.geolocation.getCurrentPosition(async pos=>{
+    try{const la=pos.coords.latitude.toFixed(2),lo=pos.coords.longitude.toFixed(2);
+      const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit`);
+      if(!r.ok)throw 0;const c=(await r.json()).current;if(!c||c.wind_speed_10m==null)throw 0;
+      S.wx={spd:Math.round(c.wind_speed_10m),gust:Math.round(c.wind_gusts_10m??c.wind_speed_10m),from:Math.round(c.wind_direction_10m),temp:Math.round(c.temperature_2m),t:Date.now(),aim:null};
+      S.inp.wind=String(S.wx.spd);S.inp.temp=String(S.wx.temp);if(S.wx.spd<3)S.inp.wdir='';save()}
+    catch(e){U.wxErr="Couldn't reach the weather service (no signal?). Type wind and temperature instead."}
+    U.wxBusy=false;rerender()},
+  err=>{U.wxBusy=false;U.wxErr=err.code===1?'Location is off for this site. Allow it in your browser settings, or type wind and temperature.':"Couldn't get your location. Type wind and temperature instead.";rerender()},
+  {enableHighAccuracy:false,timeout:12000,maximumAge:600000})}
+/* compass: point the top of the phone at the target */
+const CMP={on:false,h:null};
+function onOri(e){let h=null;if(e.webkitCompassHeading!=null)h=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)h=(360-e.alpha)%360;
+  if(h==null)return;CMP.h=CMP.h==null?h:(CMP.h+((((h-CMP.h)%360)+540)%360-180)*0.25+360)%360;drawCmp()}
+async function startCmp(){CMP.h=null;CMP.on=true;
+  $('#sheet').innerHTML=`<div class="sheet" data-a="cmpClose"><div class="in" style="text-align:center"><div class="row"><h2 style="font-size:24px">Aim at the target</h2><span class="sp"></span><button class="btn" data-a="cmpClose">Cancel</button></div>
+   <p class="hint">Hold the phone flat and point its top at the center of the green.</p><div class="big" id="cmpH" style="margin:14px 0 4px">…</div><p id="cmpW" class="hint">Waiting for the compass…</p>
+   <button class="btn pri wide" id="cmpOk" data-a="cmpLock" disabled style="margin-top:12px">Use this aim</button></div></div>`;
+  /* iPhone asks permission for the compass; it must be requested from the tap, and a prompt that never answers must not hang the app */
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){
+    const p=await Promise.race([DeviceOrientationEvent.requestPermission(),new Promise(r=>setTimeout(()=>r('timeout'),5000))]);
+    CMP.perm=p}}catch(e){}
+  if(!CMP.on)return;
+  window.addEventListener('deviceorientationabsolute',onOri);window.addEventListener('deviceorientation',onOri);
+  setTimeout(()=>{if(CMP.on&&CMP.h==null&&$('#cmpW'))$('#cmpW').textContent=CMP.perm==='denied'?"Compass access is off. Cancel and tap the wind direction instead (on iPhone, allow Motion & Orientation for this site to use the compass).":"No compass reading on this device. Cancel and tap the wind direction instead."},3000)}
+function drawCmp(){const el=$('#cmpH');if(!el||CMP.h==null)return;const w=S.wx,d=relDir(w.from,CMP.h);
+  el.textContent=`${Math.round(CMP.h)}° ${card16(CMP.h)}`;$('#cmpW').textContent=`Wind ${w.spd} mph from the ${card16(w.from)}: ${WLAB[d].toLowerCase()} on this line.`;$('#cmpOk').disabled=false}
+function stopCmp(){closeSheet()}
+const WLAB={into:'Into you',intox:'Into & across',across:'Across',helpx:'Helping & across',help:'Helping'};
+const rerender=()=>{if(U.tab!=='caddie')return;const y=window.scrollY;render();window.scrollTo(0,y)};
+/* where today's wind and temperature came from, for the result screen */
+function wxSource(I){const w=S.wx;if(!w)return '';const parts=[];
+  if(String(I.wind)===String(w.spd))parts.push('wind');if(String(I.temp)===String(w.temp))parts.push('temperature');if(!parts.length)return '';
+  const age=Math.round((Date.now()-w.t)/60000);
+  return `${parts.join(' and ').replace(/^./,c=>c.toUpperCase())} from your location at ${hhmm(w.t)}${age>=30?` (${age} min ago, tap Get current weather to refresh)`:''}${w.aim!=null&&I.wdir===relDir(w.from,w.aim)?`; direction from your compass aim (${Math.round(w.aim)}° ${card16(w.aim)})`:''}.`}
+
 /* blanks are calm / 70°F / normal, and the result says so */
 function assumptions(I){const a=[];
   if(blank(I.wind))a.push('calm wind');else if(+I.wind>0&&!I.wdir)a.push('crosswind (no direction set, so no distance effect)');
@@ -276,6 +322,9 @@ function vCaddie(){if(!setupDone())return vSetup();const I=S.inp;
   <label class="lbl">Lie</label>${chips('lie',[['Tee','Tee box'],['Fairway','Fairway'],['Rough','Rough'],['Sand','Bunker']],I.lie)}
   ${I.lie==='Tee'?`<label class="lbl">Hole</label>${chips('par',[[3,'Par 3'],[4,'Par 4'],[5,'Par 5']],I.par)}`:''}
   <label class="lbl">Course conditions <span class="mut" style="font-weight:400">(blank = normal)</span></label>${chips('cond',[['wet','Wet / soggy'],['firm','Firm & fast']],I.cond,1)}
+  <div class="wxb"><div class="row"><button class="btn" data-a="wx" ${U.wxBusy?'disabled':''}>${U.wxBusy?'Getting weather…':'Get current weather'}</button><span class="hint" style="margin:0">Uses your location once, only when you tap.</span></div>
+   ${S.wx?`<p style="margin:8px 0 0"><b>${S.wx.spd} mph</b>${S.wx.gust>S.wx.spd+2?` (gusts ${S.wx.gust})`:''} from the <b>${card16(S.wx.from)}</b> · <b>${S.wx.temp}°F</b> <span class="mut">at ${hhmm(S.wx.t)}</span></p>${S.wx.spd>=3?`<p class="hint">Now set the direction: tap a chip below, or <button class="btn sm" data-a="cmp" style="vertical-align:middle">Aim with compass</button></p>`:''}`:''}
+   ${U.wxErr?`<p class="err">${esc(U.wxErr)}</p>`:''}</div>
   <div class="two"><div><label class="lbl" for="wind">Wind mph <span class="mut" style="font-weight:400">(blank = calm)</span></label><input id="wind" type="number" inputmode="numeric" min="0" max="50" value="${esc(I.wind)}"></div>
   <div><label class="lbl" for="temp">Temp °F <span class="mut" style="font-weight:400">(blank = 70)</span></label><input id="temp" type="number" inputmode="numeric" min="20" max="115" value="${esc(I.temp)}"></div></div>
   <label class="lbl">Wind direction</label>${chips('wdir',[['into','Into you'],['intox','Into & across'],['across','Across'],['helpx','Helping & across'],['help','Helping']],I.wdir,1)}
@@ -284,7 +333,7 @@ function vCaddie(){if(!setupDone())return vSetup();const I=S.inp;
 
 function resultHTML(rc,I){
   if(!rc)return `<div class="card mut">Enter yards to the center of the green.</div>`;
-  const asm=rc.asm.length?`<div class="asm">Left blank, so I assumed: ${rc.asm.join(', ')}.</div>`:'';
+  const src=wxSource(I),asm=(src?`<div class="asm">${esc(src)}</div>`:'')+(rc.asm.length?`<div class="asm">Left blank, so I assumed: ${rc.asm.join(', ')}.</div>`:'');
   const cnd=condTxt(rc.cnd)?`<div class="cond">${esc(condTxt(rc.cnd))}</div>`:'';
   const line=`${rc.D} yds to center${rc.plays!==rc.D?` · plays ${rc.plays}`:''}${rc.wTxt?` · ${esc(rc.wTxt)}`:''}${blank(I.temp)?'':` · ${Math.round(rc.temp)}°F`}`;
   if(rc.mode==='long'){const L=rc.longest,leave=rc.plays-rc.CC(L);
@@ -350,7 +399,7 @@ function vMe(){const P=S.prof,h=hcpVal();
   ${U.impErr?`<p class="err">${esc(U.impErr)}</p>`:''}
   ${U.imp?`<div class="card need" style="margin:12px 0 0"><b>${S.bag.length?'Replace your bag?':'Load this bag?'}</b><p class="hint">This file has ${U.imp.bag.length} clubs${U.imp.prof.hcp!==''?` and index ${esc(U.imp.prof.hcp)}`:''}, exported ${esc(U.imp.date||'—')}.${S.bag.length?` Your current ${S.bag.length} clubs will be replaced.`:''}</p><div class="row" style="margin-top:8px"><button class="btn pri" data-a="impOk">${S.bag.length?'Replace my bag':'Load bag'}</button><button class="btn" data-a="impNo">Cancel</button></div></div>`:''}
   ${U.impDone?`<p class="ok" style="margin-top:10px">${esc(U.impDone)}</p>`:''}</div>
-  <div class="card"><h3 style="font-size:17px">How the caddie picks</h3><p class="hint">Same logic as the Par Chasers TX caddie: for every club and nine aim lines it simulates 160 shots sized to your index and the club's typical miss, adjusts for wind, temperature and conditions, and picks the lowest expected score. No maps or GPS: the green is a hazard-free target. If the shot plays more than 5 yds past your longest club, or more than 5 yds inside your shortest full wedge, it gives options or a partial swing instead of a pick.</p></div>
+  <div class="card"><h3 style="font-size:17px">How the caddie picks</h3><p class="hint">Same logic as the Par Chasers TX caddie: for every club and nine aim lines it simulates 160 shots sized to your index and the club's typical miss, adjusts for wind, temperature and conditions, and picks the lowest expected score. No maps or course GPS: the green is a hazard-free target. Your location is used only when you tap Get current weather, rounded to about a kilometer, to look up wind and temperature from Open-Meteo. If the shot plays more than 5 yds past your longest club, or more than 5 yds inside your shortest full wedge, it gives options or a partial swing instead of a pick.</p></div>
   <div class="card"><button class="btn wide" data-a="reset" ${S.bag.length?'':'disabled'}>Clear my bag</button></div>`}
 
 /* ---------- club editor ---------- */
@@ -371,7 +420,7 @@ function openEdit(i){const c=i==null?null:S.bag[i],used=new Set(S.bag.filter((_,
     if(miss.length){$('#ferr').textContent='Please add: '+miss.join(', ')+'.';return}
     const o={id,name:TNAME[id],brand:v('#fb'),model:v('#fm'),loft:v('#fl'),shaft:v('#fs'),dist:id==='pt'?null:Math.round(+v('#fd')),range:c&&c.id===id&&+v('#fd')===+c.dist?c.range:null};
     if(c)S.bag[i]=o;else S.bag.push(o);sortBag();save();closeSheet();render()})}
-const closeSheet=()=>{$('#sheet').innerHTML='';U.rg=null};
+const closeSheet=()=>{$('#sheet').innerHTML='';U.rg=null;if(CMP.on){CMP.on=false;window.removeEventListener('deviceorientationabsolute',onOri);window.removeEventListener('deviceorientation',onOri)}};
 
 /* ---------- range check: 3+ balls, propose, confirm before saving (same averaging as Par Chasers) ---------- */
 function pracStats(v){const x=v.map(n=>parseInt(n)).filter(n=>n>0).sort((a,b)=>a-b);if(!x.length)return null;const t=x.length>=6?x.slice(1,-1):x;return{avg:Math.round(t.reduce((a,b)=>a+b,0)/t.length),n:x.length,trim:x.length>=6}}
@@ -407,7 +456,11 @@ document.addEventListener('click',e=>{const tb=e.target.closest('nav button');if
   if(a==='close'){if(el.classList.contains('sheet')&&e.target!==el)return;closeSheet();return}
   if(a==='tab'){U.tab=v;render();window.scrollTo(0,0);return}
   if(a==='inp'){const k=el.dataset.k;S.inp[k]=el.dataset.tog&&String(S.inp[k])===v?'':(k==='par'?+v:v);save();const y=window.scrollY;render();window.scrollTo(0,y);return}
-  if(a==='clearCond'){Object.assign(S.inp,{cond:'',wind:'',wdir:'',temp:''});save();const y=window.scrollY;render();window.scrollTo(0,y);return}
+  if(a==='wx'){getWx();return}
+  if(a==='cmp'){startCmp();return}
+  if(a==='cmpClose'){if(el.classList.contains('sheet')&&e.target!==el)return;stopCmp();return}
+  if(a==='cmpLock'){if(CMP.h==null)return;S.wx.aim=Math.round(CMP.h);S.inp.wdir=relDir(S.wx.from,S.wx.aim);save();stopCmp();rerender();return}
+  if(a==='clearCond'){S.wx=null;U.wxErr='';Object.assign(S.inp,{cond:'',wind:'',wdir:'',temp:''});save();const y=window.scrollY;render();window.scrollTo(0,y);return}
   if(a==='bump'){const n=Math.max(1,Math.min(400,(+S.inp.D||0)+ +v));S.inp.D=n;$('#D').value=n;later();return}
   if(a==='add'){openEdit(null);return}
   if(a==='edit'){openEdit(+v);return}
