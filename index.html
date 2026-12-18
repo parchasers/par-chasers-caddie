@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Par Chasers Caddie</title>
-<meta name="claude:search" content="A standalone golf caddie app. The golfer builds a bag of clubs (type, brand, model, loft and carry distance), checks distances at the range, enters the yardage to the center of the green, and gets a club with a reason, odds of hitting the green and how to hit it. Navy, gold and cream; a digital caddie or club selector.">
+<meta name="claude:search" content="A standalone golf caddie app with live GPS yardages. The golfer builds a bag of clubs, and on a mapped course the app finds the hole, measures front, center, back and pin, folds in weather and conditions, and gives one club with short hazard notes; with no course it takes a typed yardage. Navy, gold and cream; a digital caddie or club selector.">
 <link rel="apple-touch-icon" href="">
 <link rel="icon" href="">
 <meta name="theme-color" content="#0f2342">
@@ -67,6 +67,24 @@ textarea{min-height:120px;font:13px/1.4 ui-monospace,Menlo,monospace}
 .step i{width:32px;height:32px;border-radius:50%;background:var(--chip);display:grid;place-items:center;font:700 15px Outfit,sans-serif;font-style:normal}
 .step.done i{background:var(--navy);color:#f1d68e}
 .hint{font-size:14px;color:var(--mut);margin:6px 0 0}
+.lnk{border:0;background:none;color:var(--goldt);font-weight:600;text-decoration:underline;min-height:36px;padding:0 4px;font-size:inherit}
+.warn{color:var(--red);font-weight:600}
+.ctx0{font-size:14px;color:var(--mut);margin:-4px 2px 10px}
+.cm .ctx{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:15px}
+.cm .gps{font-size:13px;color:var(--mut)}
+.dist{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;margin-top:10px}
+.dist div{background:var(--chip);border-radius:12px;padding:6px 4px;text-align:center}
+.dist div.on{background:var(--navy);color:var(--cream);box-shadow:inset 0 0 0 2px var(--gold)}
+.dist b{display:block;font:700 30px/1.1 Outfit,sans-serif}.dist span{font-size:12px}
+.tgt{font-size:13px;color:var(--mut);margin-top:6px}.estl{color:var(--goldt);font-weight:600}
+.pinr{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}.pl{font-weight:600;font-size:14px;margin-right:2px}
+.pinr .chip,.chips.sm .chip{padding:6px 12px;font-size:14px}
+.fine summary,.more summary,.cm details summary{font-size:14px}
+.wxl{font-size:13px;margin-top:8px;color:var(--mut)}
+.holes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-top:10px}.holes .chip{padding:6px 2px}.holes .unm{opacity:.45}
+.notes{margin:10px 0 0;padding:0;list-style:none}.notes li{background:rgba(255,255,255,.08);border-left:3px solid #c9a24a;border-radius:8px;padding:8px 10px;margin-top:6px;font-size:15px;color:#f5efe0}
+.rec details.more{margin-top:10px}.rec details.more summary{color:#f1d68e;font-weight:600;min-height:44px}
+.opts.dk .opt span{color:#cfd6e2}.opts.dk .bar{background:rgba(255,255,255,.12)}
 .wxb{margin-top:14px;padding:12px;border-radius:12px;background:var(--chip)}
 </style>
 <main class="wrap" id="app"><p class="mut">Loading the caddie…</p></main>
@@ -160,7 +178,8 @@ const setupDone=()=>hcpVal()!=null&&swing().length>0&&S.bag.every(c=>!missing(c)
 /* ===================== Caddie engine (ported from Par Chasers TX, Phase 4 digital caddie) =====================
    Rules-based: your carry distances + an estimated shot pattern for your handicap + conditions.
    For each club and aim line it simulates 160 shots and picks the one with the lowest expected score.
-   Standalone: no maps or GPS. The green is a hazard-free 12 m-radius target straight ahead. */
+   With a mapped hole (v4) it uses the same hazard math as Par Chasers TX: water, bunkers, trees, OB, doglegs, pin.
+   With no hole map it is exactly the v3 caddie: the green is a hazard-free 12 m-radius target straight ahead. */
 const rng=seed=>()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const gauss=R=>{const u=1-R(),v=R();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
 const PRIOR={dr:{pL:0,pR:0.24,pS:0.05,pG:0}},APPROACH_PRIOR={pL:0.03,pR:0.10,pS:0.11,pG:0};
@@ -174,6 +193,163 @@ const WDIR={into:1,intox:0.7,across:0,helpx:-0.7,help:-1};
 const WEDGE=['pw','gw','sw','lw'],SCORING=['i7','i8','i9',...WEDGE];
 const CLOCK=[[0.87,'10:30'],[0.8,"10 o'clock"],[0.68,"9 o'clock"],[0.55,"8 o'clock"],[0.45,'7:30']];
 const blank=v=>v===''||v==null;
+
+/* ---------- map geometry (same formulas as Par Chasers TX) ---------- */
+const ydf=(a,b)=>{if(!a||!b)return null;const R=6371000,t=x=>x*Math.PI/180,dLa=t(b.lat-a.lat),dLo=t(b.lng-a.lng);const h=Math.sin(dLa/2)**2+Math.cos(t(a.lat))*Math.cos(t(b.lat))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))*1.09361};
+const yds=(a,b)=>{const v=ydf(a,b);return v==null?null:Math.round(v)};
+const toXY=(o,p)=>({x:(p.lng-o.lng)*111320*Math.cos(o.lat*Math.PI/180),y:(p.lat-o.lat)*111320});
+const toLL=(o,v)=>({lat:o.lat+v.y/111320,lng:o.lng+v.x/(111320*Math.cos(o.lat*Math.PI/180))});
+function inPoly(pt,poly){let ins=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>pt.y)!==(b.y>pt.y)&&pt.x<(b.x-a.x)*(pt.y-a.y)/(b.y-a.y)+a.x)ins=!ins}return ins}
+function segX(p1,p2,p3,p4){const d=(p2.x-p1.x)*(p4.y-p3.y)-(p2.y-p1.y)*(p4.x-p3.x);if(!d)return false;const t=((p3.x-p1.x)*(p4.y-p3.y)-(p3.y-p1.y)*(p4.x-p3.x))/d,u=((p3.x-p1.x)*(p2.y-p1.y)-(p3.y-p1.y)*(p2.x-p1.x))/d;return t>0&&t<1&&u>0&&u<1}
+/* an OB hazard drawn as a closed shape is an area; an open line is a boundary along the side of the hole */
+const isClosed=z=>z.pts.length>=3&&ydf(z.pts[0],z.pts[z.pts.length-1])<15;
+const bendsOf=H=>(H&&H.bends)||[];
+function bendsAhead(H,from){const g=H.green.c;return bendsOf(H).filter(b=>yds(b,g)<yds(from,g)-15).sort((a,b)=>yds(b,g)-yds(a,g))}
+
+/* blanks are calm / 70°F / normal, and the result says so */
+function assumptions(I,G){const a=[];
+  if(G&&G.wx){}else if(blank(I.wind))a.push('calm wind');else if(+I.wind>0&&!I.wdir)a.push('crosswind (no direction set, so no distance effect)');
+  if(blank(I.temp))a.push('70°F');if(!I.cond&&!G)a.push('normal course conditions');return a}
+
+/* I: inputs (D, lie, par, cond, wind, wdir, temp).
+   G: null for the blind v3 caddie, or a mapped hole: {from, tgt (pin or center), H (hole map), hn, est, wx:{spd,from}} */
+function caddieRec(I,G){
+  let D,GG,GC,grR=12,WP,CUM,PL,BA=[],bend=null,polys=[],obArea=[],obLine=[],backAlong=null,o=null,brg=null;
+  if(G){o=G.from;const H=G.H;BA=bendsAhead(H,o);bend=BA[0]||null;
+    GG=toXY(o,G.tgt);GC=toXY(o,H.green.c);
+    WP=[{x:0,y:0},...BA.map(b=>toXY(o,b)),GG];CUM=[0];for(let i=1;i<WP.length;i++)CUM[i]=CUM[i-1]+Math.hypot(WP[i].x-WP[i-1].x,WP[i].y-WP[i-1].y);PL=CUM[CUM.length-1];
+    {const seq=[o,...BA,G.tgt];let t=0;for(let i=1;i<seq.length;i++)t+=ydf(seq[i-1],seq[i]);D=Math.round(t)}
+    grR=Math.max(8,H.green.f?ydf(H.green.f,H.green.c)/1.09361:12,H.green.b?ydf(H.green.b,H.green.c)/1.09361:12);
+    (H.hz||[]).forEach(z=>{if(!z.pts||z.pts.length<2)return;const p=z.pts.map(q=>toXY(o,q));
+      if(z.type==='ob'){if(isClosed(z))obArea.push(p);else obLine.push(p)}else if(z.pts.length>2)polys.push({type:z.type,p})});
+    const L0=WP[1],l0=Math.hypot(L0.x,L0.y)||1;brg=(Math.atan2(L0.x,L0.y)*180/Math.PI+360)%360;
+    if(H.green.b&&!bend){const ub={x:GG.x/(Math.hypot(GG.x,GG.y)||1),y:GG.y/(Math.hypot(GG.x,GG.y)||1)},B=toXY(o,H.green.b);backAlong=B.x*ub.x+B.y*ub.y}
+  }else{D=Math.round(+I.D);if(!(D>0))return null;const Lm=D/1.09361;GG={x:0,y:Lm};GC=GG;WP=[{x:0,y:0},GG];CUM=[0,Lm];PL=Lm}
+  if(!(D>0))return null;
+  /* weather: with a mapped hole the wind is resolved along this exact shot, as in Par Chasers TX; otherwise the v3 direction chips */
+  const temp=blank(I.temp)?70:+I.temp;let f=1,head=0,wind=0;
+  if(G&&G.wx){wind=blank(I.wind)?G.wx.spd:Math.max(0,+I.wind);head=wind*Math.cos((G.wx.from-brg)*Math.PI/180)}
+  else{wind=blank(I.wind)?0:Math.max(0,+I.wind);head=wind*WDIR[I.wdir||'across']}
+  f*=head>0?1+0.01*head:1+0.005*head;f*=1+(70-temp)*0.001;
+  const hw=Math.round(Math.abs(head)),wTxt=wind<3?'':hw>=3?`${hw} mph ${head>0?'into you':'helping'}`:'crosswind';
+  const CND={wet:I.cond==='wet',firm:I.cond==='firm',lie:I.lie};
+  const CC=cl=>Math.round(clubCarry(cl)*condMult(cl,CND)),wild=cl=>CND.wet&&CND.lie==='Rough'&&/^(dr|w|h)/.test(cl.id);
+  const hcp=hcpVal(),k=0.6+0.02*Math.min(36,Math.max(0,hcp));
+  const offTee=CND.lie==='Tee',par=+I.par||4,plays=Math.round(D*f),base={D,plays,f,wTxt,headW:head,wind,cnd:CND,CC,temp,asm:assumptions(I,G),G,k};
+  /* full-swing range: longest club you can hit from this lie, shortest full wedge */
+  const usable=swing().filter(cl=>cl.id!=='dr'||offTee);
+  const longest=usable.slice().sort((a,b)=>CC(b)-CC(a))[0];
+  const wedges=swing().filter(cl=>WEDGE.includes(cl.id)),shortest=(wedges.length?wedges:swing()).slice().sort((a,b)=>CC(a)-CC(b))[0];
+  if(!longest)return null;
+  const reach=plays<=CC(longest)+5;
+  /* blind: past your longest club there is no pick (v3). On a mapped hole the club still matters (hazards), so it picks the best advancing shot. */
+  if(!G&&!reach)return{...base,mode:'long',longest,usable};
+  if(plays<CC(shortest)-5)return{...base,mode:'short',shortest};
+  const maxOther=Math.max(0,...swing().filter(x=>x.id!=='dr'&&CC(x)).map(clubCarry));
+  const clubs=swing().filter(cl=>CC(cl)&&(cl.id!=='dr'||(offTee&&(par!==3?D>CC(cl)*1.1:D*f>maxOther+10))));
+  /* dogleg aim: the farthest point along the fairway a club can reach without cutting more than ~30 m off the corner (TX) */
+  const pathAt=sd=>{for(let i=1;i<WP.length;i++)if(sd<=CUM[i]||i===WP.length-1){const a=WP[i-1],b=WP[i],L=CUM[i]-CUM[i-1]||1,t=Math.min(1,Math.max(0,(sd-CUM[i-1])/L));return{x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t}}};
+  const nearPath=P=>{let r={off:1e9,i:1,s:0,q:WP[0]};for(let i=1;i<WP.length;i++){const a=WP[i-1],b=WP[i],dx=b.x-a.x,dy=b.y-a.y,L2=dx*dx+dy*dy||1,t=Math.min(1,Math.max(0,((P.x-a.x)*dx+(P.y-a.y)*dy)/L2)),q={x:a.x+dx*t,y:a.y+dy*t},d=Math.hypot(P.x-q.x,P.y-q.y);if(d<r.off-0.01)r={off:d,i,s:CUM[i-1]+t*Math.sqrt(L2),q}}return r};
+  const CUT=30,aimFor=dM=>{const n=Math.hypot(WP[1].x,WP[1].y)||1;if(!bend){const g=Math.hypot(GG.x,GG.y)||1;return{d:{x:GG.x/g,y:GG.y/g},past:false}}
+    let T=pathAt(Math.min(dM,CUM[1])),past=false;for(let sd=CUM[1]+3;sd<=PL;sd+=3){const p=pathAt(sd),L=Math.hypot(p.x,p.y);if(L>dM)break;
+      let ok=true;for(let q=1;q<WP.length-1;q++)if(CUM[q]<sd&&Math.abs(p.x*WP[q].y-p.y*WP[q].x)/(L||1)>CUT)ok=false;if(ok){T=p;past=true}}
+    const L=Math.hypot(T.x,T.y)||1;return{d:{x:T.x/L,y:T.y/L},past}};
+  const onG=P=>Math.hypot(GC.x-P.x,GC.y-P.y)<=grR;
+  const Eleft=(remY,rough,on)=>remY<=0?0:((on??remY<=grR*1.09361)?1.9+0.01*remY*3:2.55+0.0085*remY+(rough?0.25:0));
+  const isOB=P=>{if(obArea.some(a=>inPoly(P,a)))return true;if(!obLine.length)return false;const Q=nearPath(P).q;return obLine.some(L=>{for(let j=1;j<L.length;j++)if(segX(Q,P,L[j-1],L[j]))return true;return false})};
+  const seedN=G?G.hn:1;
+  const evalShot=(cl,aimY,carry,sdMul)=>{const R=rng(cl.id.charCodeAt(0)*131+cl.id.length*17+Math.round(aimY)*7+seedN+(carry?3:0)),C0=carry||CC(cl);
+    const sh=clubShape(cl),ts=typeSpread(cl.id),eff0=C0/f/1.09361,eff=eff0*(1-(sh.pS-sh.pG)*0.25),sd=0.07*k*eff0*(cl.id==='dr'?1.25:1)*(sdMul||1),
+      sl=(0.05*eff0+2)*k*ts*(0.85+0.6*(sh.pL+sh.pR))*(wild(cl)?1.4:1),bias=(sh.pR-sh.pL)*sl*1.2,aim=aimY/1.09361;
+    const AF=aimFor(eff),cu=AF.d,cr={x:cu.y,y:-cu.x},u0={x:GG.x/(Math.hypot(GG.x,GG.y)||1),y:GG.y/(Math.hypot(GG.x,GG.y)||1)},Lt=Math.hypot(GG.x,GG.y);
+    let tot=0,gr=0,leave=0,lg=0,w=0,b=0,ob=0,tr=0,th=0;const N=160;
+    for(let i=0;i<N;i++){let dd=eff+gauss(R)*sd,lat=aim+bias+gauss(R)*sl;if(R()<(wild(cl)?0.25:0.12)){dd*=0.72;lat*=1.4}
+      const P={x:cu.x*dd+cr.x*lat,y:cu.y*dd+cr.y*lat};let cost=1;
+      if(G&&isOB(P)){ob++;tot+=2+Eleft(D,false,false);continue}
+      const dG=Math.hypot(GG.x-P.x,GG.y-P.y);let rem,off,over;
+      if(bend){const np=nearPath(P);rem=Math.hypot(WP[np.i].x-P.x,WP[np.i].y-P.y)+PL-CUM[np.i];off=np.off;over=np.s>=PL-0.5&&Math.hypot(GC.x-P.x,GC.y-P.y)>grR+5}
+      else{const along=P.x*u0.x+P.y*u0.y;rem=dG;off=Math.abs(P.x*u0.y-P.y*u0.x);over=along>(backAlong!=null?backAlong:Lt+grR)+5}
+      const hz=G?polys.find(z=>inPoly(P,z.p)):null;
+      if(hz&&hz.type==='water'){w++;cost+=1;tot+=cost+Eleft(rem*1.09361,true);continue}
+      if(hz&&hz.type==='bunker'){b++;cost+=rem<=grR*2.2?0.45:0.3}
+      if(hz&&hz.type==='trees'){tr++;cost+=0.5}
+      const on=onG(P);if(on)gr++;if(over){cost+=0.35;lg++}
+      if(bend&&off>35&&!hz){cost+=0.35;th++}
+      leave+=rem;tot+=cost+Eleft(rem*1.09361,off>22&&rem>grR,G?on:undefined)}
+    return{club:cl,aimY,exp:tot/N,long:lg/N,green:gr/N,water:w/N,bunker:b/N,ob:ob/N,trees:tr/N,thru:th/N,leave:Math.round(leave/N*1.09361),plays:C0,u:cu,rt:cr,past:AF.past,sdY:sd*1.09361,slY:sl*1.09361,biasY:bias*1.09361}};
+  const AIMS=[-20,-15,-10,-5,0,5,10,15,20],pen=x=>x.exp+Math.abs(x.aimY)*0.003,bestAim=(cl,carry,sdMul)=>{let top=null;AIMS.forEach(a=>{const e=evalShot(cl,a,carry,sdMul);if(!top||pen(e)<pen(top))top=e});return top};
+  const best=[],prefIron=CND.wet&&!offTee&&S.prof.wetIrons;
+  swing().filter(cl=>CC(cl)).forEach(cl=>{const out=!clubs.includes(cl)||(CC(cl)/f>D+25&&cl.id!=='lw');const top=bestAim(cl);top.outBase=out;
+    top.out=out||(prefIron&&CND.lie==='Rough'&&/^(dr|w|h)/.test(cl.id));top.pref=prefIron&&/^(w|h)/.test(cl.id);top.score=top.exp+(top.pref?0.25:0);best.push(top)});
+  best.sort((a,b)=>a.score-b.score);const cand=best.filter(x=>!x.out);if(!cand.length)return null;
+  let pick=cand[0],adj=null;
+  /* did the prefer-irons setting change the pick? compare with the pick it would make with the setting off */
+  const noPref=best.filter(x=>!x.outBase).sort((a,b)=>a.exp-b.exp)[0];
+  const prefMoved=prefIron&&noPref&&noPref.club!==pick.club&&/^(w|h)/.test(noPref.club.id)?noPref:null;
+  /* v4: greenside trouble only short (or only long) settles a close call between the two clubs either side of the number */
+  const gs=G?greenside(G,o,GC,grR,WP):null;
+  if(gs&&reach&&(gs.shortT!==gs.longT)){const lo=cand.filter(x=>x.plays<=plays).sort((a,b)=>b.plays-a.plays)[0],hi=cand.filter(x=>x.plays>plays).sort((a,b)=>a.plays-b.plays)[0];
+    if(lo&&hi&&plays-lo.plays>3&&hi.plays-plays>3){
+      if(gs.shortT&&pick===lo&&hi.exp-lo.exp<=0.15&&hi.score-lo.score<=0.15){adj={from:lo,why:`trouble is short (${gs.shortT}), so take the longer club: a miss long is the safe miss`};pick=hi}
+      else if(gs.longT&&pick===hi&&lo.exp-hi.exp<=0.15&&lo.score-hi.score<=0.15){adj={from:hi,why:`trouble is long (${gs.longT}), so take the shorter club: a miss short is the safe miss`};pick=lo}}}
+  /* between two full wedges: also price a partial swing with the longer wedge (same simulation; partial swings get a 25% wider distance spread) */
+  let two=null;const W=swing().filter(c=>WEDGE.includes(c.id)).sort((a,b)=>CC(a)-CC(b)),lo=W.filter(c=>CC(c)<=plays).pop(),hi=W.find(c=>CC(c)>plays);
+  if(lo&&hi&&plays-CC(lo)>3&&CC(hi)-plays>3&&WEDGE.includes(pick.club.id)){const part=bestAim(hi,plays,1.25);part.partial=true;two={full:pick,part,lo,hi,rec:part.exp<pick.exp?part:pick}}
+  return{...base,mode:'full',pick,cand,prefIron,prefMoved,two,adj,reach,gs,grR,par,bend:bend?yds(o,bend):null,brg};
+}
+
+/* greenside trouble (water / bunker / OB / trees within ~30 yd of the green), named from the direction you're coming in */
+function greenside(G,o,GC,grR,WP){const H=G.H,n=WP.length,a=WP[n-2],b=WP[n-1],L=Math.hypot(b.x-a.x,b.y-a.y)||1,u={x:(b.x-a.x)/L,y:(b.y-a.y)/L},grY=grR*1.09361,items=[];
+  (H.hz||[]).forEach(z=>{if(!z.pts||!z.pts.length)return;const P=z.pts.map(q=>toXY(o,q)),near=P.filter(p=>Math.hypot(p.x-GC.x,p.y-GC.y)*1.09361<=grY+30);if(!near.length)return;
+    const cx=near.reduce((s,p)=>s+p.x,0)/near.length,cy=near.reduce((s,p)=>s+p.y,0)/near.length,v={x:cx-GC.x,y:cy-GC.y},al=(v.x*u.x+v.y*u.y)*1.09361,sd=(v.x*u.y-v.y*u.x)*1.09361;
+    const lon=al<-grY*0.5?'short':al>grY*0.5?'long':'',lat=sd<-6?'left':sd>6?'right':'';
+    items.push({type:z.type,lon,lat,label:lon&&lat?(lon==='short'?'front':'long')+'-'+lat:(lon||lat||'beside the green')})});
+  if(!items.length)return null;
+  const has=k=>items.some(x=>x.lon===k||x.lat===k);
+  const sS=has('short'),sL=has('long'),sl=has('left'),sr=has('right');
+  const lon=sS&&!sL?'long':sL&&!sS?'short':'',lat=sr&&!sl?'left':sl&&!sr?'right':'';
+  const safe=lon&&lat?`${lon}-${lat}`:lon||lat||'';
+  const nameT=t=>t==='ob'?'OB':t;
+  const lst=items.filter((x,i)=>items.findIndex(y=>y.type===x.type&&y.label===x.label)===i);
+  const shortT=lst.filter(x=>x.lon==='short').map(x=>`${nameT(x.type)} ${x.label}`).join(', ')||'',longT=lst.filter(x=>x.lon==='long').map(x=>`${nameT(x.type)} ${x.label}`).join(', ')||'';
+  return{items:lst,safe,shortT:sL?'':shortT,longT:sS?'':longT}}
+
+/* hazard notes under the pick: carry / lay-up numbers, greenside trouble with the safe miss, OB/trees tight to your line */
+function hazNotes(rc){const G=rc.G;if(!G||rc.mode!=='full')return [];const o=G.from,H=G.H,p=rc.two&&rc.two.rec===rc.two.part?rc.two.part:rc.pick,u=p.u,rt=p.rt,nmT=t=>t==='ob'?'OB':t==='trees'?'Trees':t[0].toUpperCase()+t.slice(1);
+  const carry=Math.round(p.plays/rc.f),sdY=p.sdY,slY=p.slY,biasY=p.biasY,GC=toXY(o,H.green.c),dGC=Math.hypot(GC.x,GC.y)*1.09361,grY=rc.grR*1.09361;
+  const fr=v=>({a:(v.x*u.x+v.y*u.y)*1.09361,s:(v.x*rt.x+v.y*rt.y)*1.09361});
+  const reachesGreen=carry+2*sdY>=dGC-30,notes=[],used=new Set(),est=G.est?' (estimated)':'';
+  const nearGreen=z=>z.pts.some(q=>{const v=toXY(o,q);return Math.hypot(v.x-GC.x,v.y-GC.y)*1.09361<=grY+30});
+  /* 1. greenside, when this shot can get there */
+  if(reachesGreen&&rc.gs){const g=rc.gs,t=g.items.slice(0,2).map(x=>`${nmT(x.type)} ${x.label}`).join(', ');
+    notes.push({k:'green',pri:1,t:`${t}${g.safe?` — a miss ${g.safe} is safe.`:' — trouble on more than one side: aim for the middle of the green.'}`});
+    (H.hz||[]).forEach((z,i)=>{if(nearGreen(z))used.add(i)})}
+  /* 2. OB / trees tight to the line where this club lands */
+  const W=2*slY+5,lo=Math.max(0,carry-2.5*sdY),hi=carry+2*sdY,side={L:null,R:null};
+  (H.hz||[]).forEach((z,i)=>{if(used.has(i)||(z.type!=='ob'&&z.type!=='trees')||!z.pts)return;const P=z.pts.map(q=>fr(toXY(o,q)));
+    const pts=[];for(let j=0;j<P.length;j++){pts.push(P[j]);const q=P[j+1];if(q)for(let s=1;s<4;s++)pts.push({a:P[j].a+(q.a-P[j].a)*s/4,s:P[j].s+(q.s-P[j].s)*s/4})}
+    pts.filter(x=>x.a>=lo&&x.a<=hi).forEach(x=>{const k=x.s>=0?'R':'L',d=Math.abs(x.s)+(k==='R'?-biasY:biasY);if(d<=W&&(!side[k]||d<side[k].d||(z.type==='ob'&&side[k].type!=='ob'&&d<=side[k].d+8)))side[k]={d,type:z.type}})});
+  if(side.L||side.R){const nm2=x=>x.type==='ob'?'OB':'Trees';let t;
+    if(side.L&&side.R)t=`${nm2(side.R)} right and ${side.L.type==='ob'?'OB':'trees'} left are both inside your miss — aim at the center line${side.R.type==='ob'&&side.L.type!=='ob'?', favor the left':side.L.type==='ob'&&side.R.type!=='ob'?', favor the right':side.R.d<side.L.d?', favor the left':', favor the right'}.`;
+    else if(side.R)t=`${nm2(side.R)} tight right where this lands — aim left half.`;else t=`${nm2(side.L)} tight left where this lands — aim right half.`;
+    notes.push({k:'side',pri:2,t})}
+  /* 3. water / bunkers on or near the line: carry and lay-up numbers */
+  const WL=2.8*slY+5,dr=has('dr'),tee=rc.cnd.lie==='Tee',drC=dr?Math.round(rc.CC(dr)/rc.f):null;
+  const gF=H.green.f?fr(toXY(o,H.green.f)).a:fr(GC).a-grY;
+  (H.hz||[]).forEach((z,i)=>{if((z.type!=='water'&&z.type!=='bunker')||!z.pts||z.pts.length<3)return;const P=z.pts.map(q=>fr(toXY(o,q)));
+    if(used.has(i)&&!(z.type==='water'&&Math.min(...P.map(x=>x.a))<gF-2))return;
+    const inLat=P.filter(x=>x.s>=-WL+biasY&&x.s<=WL+biasY);if(!inLat.length)return;
+    const near=Math.round(Math.max(0,Math.min(...P.map(x=>x.a)))),far=Math.round(Math.max(...P.map(x=>x.a)));if(far<=0||near>hi)return;
+    const minS=Math.min(...P.map(x=>x.s)),maxS=Math.max(...P.map(x=>x.s)),across=minS<=5&&maxS>=-5,where=across?'across your line':maxS<0?'left':'right';
+    const trivial=far<carry*0.4;if(trivial&&!tee)return;
+    const v=carry>=far+sdY?`your ${esc(p.club.name)} (${carry}) carries it`:carry<=near-sdY?`your ${esc(p.club.name)} (${carry}) stays short of it`:`your ${esc(p.club.name)} (${carry}) lands in that zone, so favor the ${across?'shorter or longer club':maxS<0?'right':'left'}`;
+    let t=`${nmT(z.type)} ${where}, ${near}–${far} out${est}: carry ${far}, lay up short of ${near}. ${v[0].toUpperCase()+v.slice(1)}.`;
+    if(tee&&dr&&p.club.id!=='dr'&&+rc.par!==3)t+=` Driver (${drC}) ${drC>=far+sdY?'carries it':'does not carry it'}.`;
+    notes.push({k:'carry',pri:trivial?4:(far>=lo?2.5:3),t})});
+  return notes.sort((a,b)=>a.pri-b.pri).slice(0,3)}
+
+const aimText=(a,rc)=>{const bend=rc&&rc.bend,past=rc&&rc.pick&&rc.pick.past,spot=bend?(past?'the fairway past the corner':'the corner'):(rc&&rc.G&&rc.G.pin?'the pin':'center');
+  return a===0?(bend?(past?'at the middle of the fairway past the corner':'at the middle of the fairway at the corner'):rc&&rc.G&&rc.G.pin?'at the pin':'at the center of the green'):`${Math.abs(a)} yds ${a<0?'left':'right'} of ${spot}`};
 
 /* ---------- live weather: your location, once, when you tap the button (Open-Meteo, same source as Par Chasers TX) ---------- */
 const PTS=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
@@ -220,66 +396,21 @@ function wxSource(I){const w=S.wx;if(!w)return '';const parts=[];
   const age=Math.round((Date.now()-w.t)/60000);
   return `${parts.join(' and ').replace(/^./,c=>c.toUpperCase())} from your location at ${hhmm(w.t)}${age>=30?` (${age} min ago, tap Get current weather to refresh)`:''}${w.aim!=null&&I.wdir===relDir(w.from,w.aim)?`; direction from your compass aim (${Math.round(w.aim)}° ${card16(w.aim)})`:''}.`}
 
-/* blanks are calm / 70°F / normal, and the result says so */
-function assumptions(I){const a=[];
-  if(blank(I.wind))a.push('calm wind');else if(+I.wind>0&&!I.wdir)a.push('crosswind (no direction set, so no distance effect)');
-  if(blank(I.temp))a.push('70°F');if(!I.cond)a.push('normal course conditions');return a}
-
-function caddieRec(I){
-  const D=Math.round(+I.D);if(!(D>0))return null;
-  const wind=blank(I.wind)?0:Math.max(0,+I.wind),temp=blank(I.temp)?70:+I.temp,dir=I.wdir||'across';
-  let f=1;const head=wind*WDIR[dir];f*=head>0?1+0.01*head:1+0.005*head;f*=1+(70-temp)*0.001;
-  const hw=Math.round(Math.abs(head)),wTxt=wind<3?'':hw>=3?`${hw} mph ${head>0?'into you':'helping'}`:'crosswind';
-  const CND={wet:I.cond==='wet',firm:I.cond==='firm',lie:I.lie};
-  const CC=cl=>Math.round(clubCarry(cl)*condMult(cl,CND)),wild=cl=>CND.wet&&CND.lie==='Rough'&&/^(dr|w|h)/.test(cl.id);
-  const hcp=hcpVal(),k=0.6+0.02*Math.min(36,Math.max(0,hcp));
-  const offTee=CND.lie==='Tee',par=+I.par||4,plays=Math.round(D*f),base={D,plays,f,wTxt,headW:head,cnd:CND,CC,temp,asm:assumptions(I)};
-  /* full-swing range: longest club you can hit from this lie, shortest full wedge */
-  const usable=swing().filter(cl=>cl.id!=='dr'||offTee);
-  const longest=usable.slice().sort((a,b)=>CC(b)-CC(a))[0];
-  const wedges=swing().filter(cl=>WEDGE.includes(cl.id)),shortest=(wedges.length?wedges:swing()).slice().sort((a,b)=>CC(a)-CC(b))[0];
-  if(!longest)return null;
-  if(plays>CC(longest)+5)return{...base,mode:'long',longest,usable};
-  if(plays<CC(shortest)-5)return{...base,mode:'short',shortest};
-  /* inside full-swing range: the Par Chasers simulation */
-  const maxOther=Math.max(0,...swing().filter(x=>x.id!=='dr'&&CC(x)).map(clubCarry));
-  const clubs=swing().filter(cl=>CC(cl)&&(cl.id!=='dr'||(offTee&&(par!==3?D>CC(cl)*1.1:D*f>maxOther+10))));
-  const grR=12,Lm=D/1.09361;
-  const Eleft=(remY,rough)=>remY<=0?0:(remY<=grR*1.09361?1.9+0.01*remY*3:2.55+0.0085*remY+(rough?0.25:0));
-  const evalShot=(cl,aimY,carry,sdMul)=>{const R=rng(cl.id.charCodeAt(0)*131+cl.id.length*17+Math.round(aimY)*7+1+(carry?3:0)),C0=carry||CC(cl);
-    const sh=clubShape(cl),ts=typeSpread(cl.id),eff0=C0/f/1.09361,eff=eff0*(1-(sh.pS-sh.pG)*0.25),sd=0.07*k*eff0*(cl.id==='dr'?1.25:1)*(sdMul||1),
-      sl=(0.05*eff0+2)*k*ts*(0.85+0.6*(sh.pL+sh.pR))*(wild(cl)?1.4:1),bias=(sh.pR-sh.pL)*sl*1.2,aim=aimY/1.09361;
-    let tot=0,gr=0,leave=0,lg=0;const N=160;
-    for(let i=0;i<N;i++){let dd=eff+gauss(R)*sd,lat=aim+bias+gauss(R)*sl;if(R()<(wild(cl)?0.25:0.12)){dd*=0.72;lat*=1.4}
-      let cost=1;const dG=Math.hypot(lat,Lm-dd),over=dd>Lm+grR+5,off=Math.abs(lat);
-      if(dG<=grR)gr++;if(over){cost+=0.35;lg++}
-      leave+=dG;tot+=cost+Eleft(dG*1.09361,off>22&&dG>grR)}
-    return{club:cl,aimY,exp:tot/N,long:lg/N,green:gr/N,leave:Math.round(leave/N*1.09361),plays:C0}};
-  const AIMS=[-20,-15,-10,-5,0,5,10,15,20],pen=x=>x.exp+Math.abs(x.aimY)*0.003,bestAim=(cl,carry,sdMul)=>{let top=null;AIMS.forEach(a=>{const e=evalShot(cl,a,carry,sdMul);if(!top||pen(e)<pen(top))top=e});return top};
-  const best=[],prefIron=CND.wet&&!offTee&&S.prof.wetIrons;
-  swing().filter(cl=>CC(cl)).forEach(cl=>{const out=!clubs.includes(cl)||(CC(cl)/f>D+25&&cl.id!=='lw');const top=bestAim(cl);top.outBase=out;
-    top.out=out||(prefIron&&CND.lie==='Rough'&&/^(dr|w|h)/.test(cl.id));top.pref=prefIron&&/^(w|h)/.test(cl.id);top.score=top.exp+(top.pref?0.25:0);best.push(top)});
-  best.sort((a,b)=>a.score-b.score);const cand=best.filter(x=>!x.out);if(!cand.length)return null;
-  const pick=cand[0];
-  /* did the prefer-irons setting change the pick? compare with the pick it would make with the setting off */
-  const noPref=best.filter(x=>!x.outBase).sort((a,b)=>a.exp-b.exp)[0];
-  const prefMoved=prefIron&&noPref&&noPref.club!==pick.club&&/^(w|h)/.test(noPref.club.id)?noPref:null;
-  /* between two full wedges: also price a partial swing with the longer wedge (same simulation; partial swings get a 25% wider distance spread) */
-  let two=null;const W=swing().filter(c=>WEDGE.includes(c.id)).sort((a,b)=>CC(a)-CC(b)),lo=W.filter(c=>CC(c)<=plays).pop(),hi=W.find(c=>CC(c)>plays);
-  if(lo&&hi&&plays-CC(lo)>3&&CC(hi)-plays>3&&WEDGE.includes(pick.club.id)){const part=bestAim(hi,plays,1.25);part.partial=true;two={full:pick,part,lo,hi,rec:part.exp<pick.exp?part:pick}}
-  return{...base,mode:'full',pick,cand,prefIron,prefMoved,two};
-}
-const aimText=a=>a===0?'at the center of the green':`${Math.abs(a)} yds ${a<0?'left':'right'} of center`;
 
 /* why: one line for the pick, plus why the club up and the club down are worse */
-function whyLines(rc){const p=rc.pick,pc=v=>Math.round(v*100)+'%',d=x=>{const v=x.exp-p.exp;return `${v>=0?'+':'−'}${Math.abs(v).toFixed(2)} strokes`};
+const RISKS=[['ob','go out of bounds'],['water','find the water'],['thru','run through the dogleg'],['trees','end up in the trees'],['bunker','find a bunker'],['long','go over the green']];
+function whyLines(rc){const p=rc.pick,M=!!rc.G,pc=v=>Math.round(v*100)+'%',d=x=>{const v=x.exp-p.exp;return `${v>=0?'+':'−'}${Math.abs(v).toFixed(2)} strokes`};
+  const top=x=>RISKS.map(([k,l])=>({k,l,v:x[k]||0})).sort((a,b)=>b.v-a.v)[0];
   const up=rc.cand.filter(x=>x.plays>p.plays).sort((a,b)=>a.plays-b.plays)[0],dn=rc.cand.filter(x=>x.plays<p.plays).sort((a,b)=>b.plays-a.plays)[0];
-  const lead=p.green>=0.25?`gives you the best chance at the green (${pc(p.green)}) for your game`:p.long<0.05?`is the longest play that rarely goes over, leaving about ${p.leave} yds`:'is the best balance of distance and misses for your game';
-  const upL=!up?'nothing longer you can hit from this lie':up.pref&&up.exp<=p.exp?`${nm(up.club)} (${up.plays}) rates ${Math.abs(up.exp-p.exp).toFixed(2)} strokes better on paper, but your prefer-irons setting passes on hybrids and woods in the wet`
-    :up.long-p.long>=0.04?`${nm(up.club)} (${up.plays}) goes over the green ${pc(up.long)} of the time vs ${pc(p.long)} · ${d(up)}`
+  const lead=p.green>=0.25?`gives you the best chance at the green (${pc(p.green)}) for your game`:M?(top(p).v<0.05?`is the longest safe play: little trouble, leaving about ${p.leave} yds`:'is the best balance of distance and trouble for your game'):p.long<0.05?`is the longest play that rarely goes over, leaving about ${p.leave} yds`:'is the best balance of distance and misses for your game';
+  let upL;if(!up)upL='nothing longer you can hit from this lie';else if(up.pref&&up.exp<=p.exp)upL=`${nm(up.club)} (${up.plays}) rates ${Math.abs(up.exp-p.exp).toFixed(2)} strokes better on paper, but your prefer-irons setting passes on hybrids and woods in the wet`;
+  else if(M){const r=RISKS.map(([k,l])=>({k,l,dv:(up[k]||0)-(p[k]||0)})).sort((a,b)=>b.dv-a.dv)[0];upL=r.dv>=0.04?`${nm(up.club)} (${up.plays}) would ${r.l} ${pc(up[r.k])} of the time vs ${pc(p[r.k]||0)} · ${d(up)}`:up.leave<p.leave?`${nm(up.club)} (${up.plays}) leaves ${up.leave} yds, but its misses cost more than the extra distance saves · ${d(up)}`:`${nm(up.club)} (${up.plays}) doesn't leave you any closer on average · ${d(up)}`}
+  else upL=up.long-p.long>=0.04?`${nm(up.club)} (${up.plays}) goes over the green ${pc(up.long)} of the time vs ${pc(p.long)} · ${d(up)}`
     :up.leave<p.leave?`${nm(up.club)} (${up.plays}) leaves ${up.leave} yds, but its misses cost more than the extra distance saves · ${d(up)}`
     :`${nm(up.club)} (${up.plays}) doesn't leave you any closer on average · ${d(up)}`;
-  const dnL=!dn?'nothing shorter in your bag':dn.leave>p.leave+5?`${nm(dn.club)} (${dn.plays}) comes up short, leaving ${dn.leave} yds instead of ${p.leave} · ${d(dn)}`:`${nm(dn.club)} (${dn.plays}) is close, slightly worse on average · ${d(dn)}`;
+  let dnL;if(!dn)dnL='nothing shorter in your bag';else if(dn.leave>p.leave+5)dnL=`${nm(dn.club)} (${dn.plays}) comes up short, leaving ${dn.leave} yds instead of ${p.leave} · ${d(dn)}`;
+  else if(M&&top(dn).v>=0.05&&top(dn).v>(p[top(dn).k]||0)+0.02)dnL=`${nm(dn.club)} (${dn.plays}) would ${top(dn).l} ${pc(top(dn).v)} of the time · ${d(dn)}`;
+  else dnL=`${nm(dn.club)} (${dn.plays}) is close, slightly worse on average · ${d(dn)}`;
   const pm=rc.prefMoved;return{lead:`${nm(p.club)} ${lead}.${pm?` Your prefer-irons setting changed the pick: with it off, the caddie would take the ${nm(pm.club)} (${pm.plays}), which rates ${Math.abs(pm.exp-p.exp).toFixed(2)} strokes better on paper.`:''}`,up:upL,dn:dnL}}
 
 /* how to hit it (full-swing picks) */
@@ -302,6 +433,200 @@ function partialHow(cl,C,P){const diff=C-P;
   if(diff<=11){const inch=diff<=6?1:2;return `Choke down ${inch} inch${inch>1?'es':''} on your ${nm(cl)}, normal full swing. Each inch takes off about 4–5 yds, so ${C} becomes about ${P}.`}
   const ck=CLOCK.slice().sort((a,b)=>Math.abs(a[0]-(P+4.5)/C)-Math.abs(b[0]-(P+4.5)/C))[0];
   return `Choke down an inch on your ${nm(cl)} and make a ${ck[1]} backswing, same tempo as a full swing. That carries about ${Math.round(C*ck[0]-4.5)} yds (your full ${nm(cl)} is ${C}).`}
+/* ===================== v4: course maps, GPS, auto course/hole, pin ===================== */
+/* ---------- course data: the same courses.json as Par Chasers TX, cached on this phone ---------- */
+const CKEY='pcCaddie.courses',CURL='https://parchasers.github.io/courses.json';
+let CD=null;try{CD=JSON.parse(localStorage.getItem(CKEY))}catch(e){}
+const okCD=d=>!!(d&&d.pc==='courses'&&Array.isArray(d.courses));
+if(!okCD(CD))CD=null;
+const saveCD=()=>{try{localStorage.setItem(CKEY,JSON.stringify(CD))}catch(e){U.cdMsg="This phone couldn't store the course maps (storage full?)."}};
+/* never replace newer local maps with an older published file */
+async function fetchCourses(){try{const r=await fetch(CURL+'?v='+Date.now(),{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(!okCD(d)||!d.ver)return;
+    U.cdPub=+d.ver;if(!CD||+d.ver>+(CD.ver||0)){CD=d;saveCD();U.cdMsg=`Course maps updated (${new Date(+d.ver).toLocaleDateString()}).`;if(GPS.pos)detect();rerenderSoft()}}
+  catch(e){U.cdOff=true}}
+const courseById=id=>CD&&CD.courses.find(c=>c.id===id)||null;
+const hmap=(c,n)=>{const H=c&&c.map&&c.map.holes&&c.map.holes[String(n)];return H&&H.tee&&H.green&&H.green.c?H:null};
+const mappedN=c=>Object.keys((c&&c.map&&c.map.holes)||{}).filter(k=>hmap(c,k)).length;
+const nHoles=c=>+c.holes||18;
+const hlabel=(c,n)=>c&&c.layout==='tracks'&&Array.isArray(c.nines)&&c.nines[Math.floor((n-1)/9)]?`${c.nines[Math.floor((n-1)/9)].name} ${((n-1)%9)+1}`:`${n}`;
+/* your tees if set; otherwise the card tee that matches the mapped tee for this hole */
+const teeName=(c,n)=>{const T=(c&&c.tees)||[];if(S.prof.tee&&T.find(t=>t.name===S.prof.tee))return S.prof.tee;
+  const H=n?hmap(c,n):null;if(H){const d=ydf(H.tee,H.green.c);const m=T.filter(t=>Array.isArray(t.yds)&&+t.yds[n-1]>0).sort((a,b)=>Math.abs(a.yds[n-1]-d)-Math.abs(b.yds[n-1]-d))[0];if(m)return m.name}
+  return (T.find(t=>Array.isArray(t.yds))||T[0]||{}).name||''};
+const teePt=(c,n)=>{const H=hmap(c,n);if(!H)return null;const p=S.prof.tee&&H.teeBy&&H.teeBy[teeName(c,n)];return p&&ydf(p,H.green.c)<1000?p:H.tee};
+const cardYds=(c,n)=>{const t=((c&&c.tees)||[]).find(x=>x.name===teeName(c,n));return t&&Array.isArray(t.yds)&&+t.yds[n-1]>0?+t.yds[n-1]:null};
+const parOf=(c,n)=>c&&Array.isArray(c.par)&&+c.par[n-1]?+c.par[n-1]:null;
+const nextOf=(c,n)=>n%nHoles(c)+1;
+
+/* ---------- round state ---------- */
+S.round=S.round||{cid:null,hole:1,off:false,lock:false};
+const curC=()=>S.round.cid?courseById(S.round.cid):null;
+const hkey=()=>`${S.round.cid}:${S.round.hole}`;
+function setHole(n,why){if(n===S.round.hole)return;S.round.hole=n;U.pin=null;U.ovr=null;U.lieMan=null;save()}
+
+/* ---------- GPS: always on while the app is open, nothing stored or sent ---------- */
+const GPS={watch:null,pos:null,acc:null,t:0,err:'',wait:false};
+function gpsStart(){if(!navigator.geolocation){GPS.err="This browser has no GPS — manual mode.";return}if(GPS.watch!=null)return;GPS.wait=true;
+  try{GPS.watch=navigator.geolocation.watchPosition(onPos,onPosErr,{enableHighAccuracy:true,maximumAge:5000,timeout:30000})}catch(e){GPS.err="GPS unavailable — manual mode."}}
+function gpsStop(){if(GPS.watch!=null){try{navigator.geolocation.clearWatch(GPS.watch)}catch(e){}}GPS.watch=null}
+let lastLive=0,lastPos=null;
+function onPos(p){GPS.pos={lat:p.coords.latitude,lng:p.coords.longitude};GPS.acc=Math.round((p.coords.accuracy||0)*1.09361);GPS.t=Date.now();GPS.err='';GPS.wait=false;
+  if(S.gps!==true){S.gps=true;save()}
+  detect();autoWx();
+  const moved=!lastPos||ydf(lastPos,GPS.pos)>=2;if(moved||Date.now()-lastLive>4000){lastPos=GPS.pos;lastLive=Date.now();live()}}
+function onPosErr(e){GPS.wait=false;if(e&&e.code===1){S.gps=false;save();gpsStop();GPS.err='GPS is off for this site — manual mode.'}else if(!GPS.pos)GPS.err='Waiting for a GPS fix…';live()}
+const gpsFresh=()=>GPS.pos&&Date.now()-GPS.t<90000;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)gpsStop();else if(S.gps===true)gpsStart()});
+
+/* ---------- weather: fetched automatically from the GPS fix, refreshed every 15 minutes ---------- */
+function autoWx(){if(!gpsFresh()||U.wxBusy)return;if(S.wx&&Date.now()-S.wx.t<15*60000)return;if(U.wxTry&&Date.now()-U.wxTry<120000)return;U.wxTry=Date.now();fetchWx(GPS.pos.lat,GPS.pos.lng)}
+async function fetchWx(lat,lng){U.wxBusy=true;
+  try{const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lng.toFixed(2)}&current=temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit`);
+    if(!r.ok)throw 0;const c=(await r.json()).current;if(!c||c.wind_speed_10m==null)throw 0;
+    const keepW=S.wx&&!blank(S.inp.wind)&&String(S.inp.wind)!==String(S.wx.spd),keepT=S.wx&&!blank(S.inp.temp)&&String(S.inp.temp)!==String(S.wx.temp);
+    S.wx={spd:Math.round(c.wind_speed_10m),gust:Math.round(c.wind_gusts_10m??c.wind_speed_10m),from:Math.round(c.wind_direction_10m),temp:Math.round(c.temperature_2m),t:Date.now(),aim:null};
+    if(!keepW)S.inp.wind=String(S.wx.spd);if(!keepT)S.inp.temp=String(S.wx.temp);if(S.wx.spd<3)S.inp.wdir='';U.wxErr='';save()}
+  catch(e){U.wxErr="Couldn't reach the weather service (no signal?). Wind and temperature are what you typed, or calm / 70°F."}
+  U.wxBusy=false;live()}
+
+/* ---------- auto-detect course and hole ---------- */
+function holeList(c){return Object.keys((c.map&&c.map.holes)||{}).map(Number).filter(n=>hmap(c,n))}
+function segDist(pos,pts){let best=1e9;const P=pts.map(q=>toXY(pos,q));for(let i=1;i<P.length;i++){const a=P[i-1],b=P[i],dx=b.x-a.x,dy=b.y-a.y,L2=dx*dx+dy*dy||1,t=Math.min(1,Math.max(0,(-a.x*dx-a.y*dy)/L2));best=Math.min(best,Math.hypot(a.x+dx*t,a.y+dy*t))}return best*1.09361}
+function detectCourse(pos){if(!CD)return null;let best=null;CD.courses.forEach(c=>holeList(c).forEach(n=>{const H=hmap(c,n),d=Math.min(ydf(pos,teePt(c,n)),ydf(pos,H.green.c));if(!best||d<best.d)best={c,d}}));return best&&best.d<1500?best.c:null}
+function detectHole(c,pos,cur){const L=holeList(c).map(n=>{const H=hmap(c,n),T=teePt(c,n),tees=[T,H.tee,...Object.values(H.teeBy||{})].filter(Boolean);
+    return{n,dTee:Math.min(...tees.map(t=>ydf(pos,t))),dSeg:segDist(pos,[T,...bendsOf(H),H.green.c])}});if(!L.length)return null;
+  /* reaching a tee area moves the hole on; ties go to the next hole */
+  const th=L.filter(x=>x.dTee<=30).sort((a,b)=>a.dTee-b.dTee);
+  if(th.length){const nx=cur&&th.find(x=>x.n===nextOf(c,cur)&&x.dTee<=th[0].dTee+10);return(nx||th[0]).n}
+  if(S.round.lock&&cur)return cur;
+  if(cur){const x=L.find(y=>y.n===cur);if(x&&x.dSeg<=70)return cur}
+  /* parallel fairways: prefer last-played hole + 1 */
+  const near=L.filter(x=>x.dSeg<=70).sort((a,b)=>a.dSeg-b.dSeg);if(near.length){const nx=cur&&near.find(x=>x.n===nextOf(c,cur));return(nx||near[0]).n}
+  return cur||null}
+function detect(){if(!GPS.pos||!CD||S.round.off)return;
+  const dc=detectCourse(GPS.pos);if(!dc)return;let c=curC();
+  if(!c||(c.id!==dc.id&&!S.round.lock)){S.round.cid=dc.id;S.round.hole=0;S.round.lock=false;U.pin=null;U.ovr=null;U.lieMan=null;c=dc}
+  if(c.id!==dc.id)return;
+  const n=detectHole(c,GPS.pos,S.round.hole||null)||S.round.hole||1;
+  if(n!==S.round.hole){setHole(n);S.round.lock=false;save()}}
+
+/* ---------- pin: front / middle / back from the map, or yards from the front edge ---------- */
+const pinAxis=H=>{const f=H.green.f,b=H.green.b;if(!f||!b)return null;const v=toXY(f,b),L=Math.hypot(v.x,v.y);return L>1?{f,b,u:{x:v.x/L,y:v.y/L},len:L*1.09361}:null};
+function pinOffNow(H){const A=pinAxis(H),P=U.pin&&U.pin.key===hkey()?U.pin:null;if(!A||!P)return null;if(P.mode==='f')return 0;if(P.mode==='b')return A.len;
+  if(P.mode==='c'){const v=toXY(A.f,H.green.c);return (v.x*A.u.x+v.y*A.u.y)*1.09361}return P.off}
+function pinPt(H){const P=U.pin&&U.pin.key===hkey()?U.pin:null;if(!P)return null;if(P.mode==='f')return H.green.f;if(P.mode==='b')return H.green.b;if(P.mode==='c')return H.green.c;
+  const A=pinAxis(H);if(!A)return H.green.c;const m=P.off/1.09361;return toLL(A.f,{x:A.u.x*m,y:A.u.y*m})}
+
+/* ---------- where the ball is: GPS, or estimated on the line (manual distance or tee) ---------- */
+function ballOf(c,n){const H=hmap(c,n);if(!H)return null;const T=teePt(c,n),tgt=pinPt(H)||H.green.c,pin=!!pinPt(H);
+  const ov=U.ovr&&U.ovr.key===hkey()&&+U.ovr.D>0?+U.ovr.D:null;
+  const near=gpsFresh()&&ydf(GPS.pos,H.green.c)<=Math.max(800,ydf(T,H.green.c)+150);
+  if(near&&ov==null)return{from:GPS.pos,est:false,src:'gps',T,H,tgt,pin};
+  /* estimated: on the straight line from the target back toward the tee */
+  const D=ov!=null?ov:Math.round(ydf(T,tgt));const v=toXY(tgt,T),L=Math.hypot(v.x,v.y)||1,m=D/1.09361;
+  return{from:ov!=null?toLL(tgt,{x:v.x/L*m,y:v.y/L*m}):T,est:true,src:ov!=null?'ovr':'tee',T,H,tgt,pin,ovD:ov}}
+function courseLie(b){const at=b&&b.T&&ydf(b.from,b.T)<=25;const m=U.lieMan&&U.lieMan.key===hkey()&&(!gpsFresh()||!U.lieMan.at||ydf(U.lieMan.at,GPS.pos)<30)?U.lieMan.lie:null;return m||(at?'Tee':'Fairway')}
+function courseInputs(){const c=curC(),n=S.round.hole;if(!c||!n)return null;const par=parOf(c,n)||4,H=hmap(c,n);
+  const wx=S.wx&&Date.now()-S.wx.t<3*3600000?{spd:S.wx.spd,from:S.wx.from}:null;
+  if(H){const b=ballOf(c,n),lie=courseLie(b);return{c,n,H,b,lie,par,I:{...S.inp,lie,par,D:''},G:{from:b.from,tgt:b.tgt,H,hn:n,est:b.est,wx,pin:b.pin}}}
+  /* hole not mapped yet: par and card yards, distance typed (or the card yards from the tee) */
+  const ov=U.ovr&&U.ovr.key===hkey()&&+U.ovr.D>0?+U.ovr.D:null,cy=cardYds(c,n),lie=U.lieMan&&U.lieMan.key===hkey()?U.lieMan.lie:(ov==null?'Tee':'Fairway');
+  return{c,n,H:null,lie,par,cy,I:{...S.inp,lie,par,D:ov!=null?ov:(lie==='Tee'&&cy?cy:'')},G:null}}
+
+/* ---------- course screen pieces (refreshed live as you walk) ---------- */
+function ctxHTML(){const c=curC(),n=S.round.hole,ci=courseInputs();const par=parOf(c,n),cy=cardYds(c,n),H=hmap(c,n);
+  const g=S.gps===true?(gpsFresh()?`GPS ±${GPS.acc} yd${GPS.acc>15?' <b class="warn">— rough fix, numbers may be off</b>':''}`:GPS.err||'Waiting for GPS…'):S.gps===false?`Manual mode · GPS off <button class="lnk" data-a="gpsOn">turn on</button>`:`<button class="lnk" data-a="gpsOn">Use GPS for live yardages</button>`;
+  return `<div class="ctx"><span><b>${esc(c.name.replace(/ Golf (Course|Club)$/,''))}</b> · Hole ${esc(hlabel(c,n))}${par?` · Par ${par}`:''}${cy?` · ${cy} (${esc(teeName(c,n))})`:''}</span> <button class="lnk" data-a="chg">change</button></div>
+   <div class="gps">${g}${H?'':' · <span class="warn">hole not mapped yet: no hazard notes</span>'}</div>`}
+function distHTML(){const ci=courseInputs();if(!ci)return '';if(!ci.H)return '';const b=ci.b,H=ci.H,fy=k=>H.green[k]?yds(b.from,H.green[k]):null,pin=b.pin?yds(b.from,b.tgt):null,est=b.est?'<span class="estl">estimated</span>':'';
+  const cell=(v,l,on)=>v==null?'':`<div class="${on?'on':''}"><b>${v}</b><span>${l}</span></div>`;
+  return `<div class="dist">${cell(fy('f'),'Front')}${cell(fy('c'),'Center',!b.pin)}${cell(fy('b'),'Back')}${b.pin?cell(pin,'Pin',true):''}</div>
+   <div class="tgt">${b.pin?'Target: the pin':'Target: center of the green <span class="mut">(no pin set)</span>'}${est?` · ${est}${b.src==='tee'?' from the tee':' from your typed distance'}`:''}</div>`}
+function pinHTML(){const ci=courseInputs();if(!ci||!ci.H)return '';const P=U.pin&&U.pin.key===hkey()?U.pin:null,A=pinAxis(ci.H),off=pinOffNow(ci.H);
+  const b=(m,l)=>`<button class="chip ${P&&P.mode===m?'on':''}" data-a="pin" data-v="${m}">${l}</button>`;
+  return `<div class="pinr"><span class="pl">Pin</span>${b('f','Front')}${b('c','Middle')}${b('b','Back')}${A?`<button class="chip" data-a="pinN" data-v="-5" aria-label="pin 5 yards closer">−5</button><button class="chip" data-a="pinN" data-v="5" aria-label="pin 5 yards deeper">+5</button>`:''}</div>
+   ${A?`<details class="fine" ${U.fineOpen?'open':''}><summary>Fine-set pin${off!=null?` · ${Math.round(off)} yds from the front of a ${Math.round(A.len)}-yd green`:''}</summary><div class="row" style="margin-top:6px"><label for="pinOff" class="mut" style="font-size:14px">Pin is</label><input id="pinOff" type="number" inputmode="numeric" min="0" max="80" style="width:90px" value="${off!=null?Math.round(off):''}"><span class="mut" style="font-size:14px">yds from the front edge</span>${P?'<button class="lnk" data-a="pinClr">clear</button>':''}</div></details>`:''}`}
+function vCourse(){const ci=courseInputs(),I=S.inp;if(!ci)return vPickHole();
+  const lieB=(v,l)=>`<button class="chip ${ci.lie===v?'on':''}" data-a="clie" data-v="${v}">${l}</button>`,condB=(v,l)=>`<button class="chip ${(I.cond||'')===v?'on':''}" data-a="ccond" data-v="${v}">${l}</button>`;
+  const ov=U.ovr&&U.ovr.key===hkey()?U.ovr.D:'';
+  const wx=S.wx?`${S.wx.spd} mph from the ${card16(S.wx.from)} · ${S.wx.temp}°F <span class="mut">at ${hhmm(S.wx.t)}</span>`:U.wxBusy?'Getting weather…':gpsFresh()?'Weather loads with your GPS fix':'No weather yet: calm and 70°F assumed';
+  return `<div class="card cm"><div id="ctx">${ctxHTML()}</div><div id="dist">${distHTML()}</div></div><div id="out"></div>
+   <div class="card cm"><div id="pinw">${pinHTML()}</div>
+   <div class="chips sm" style="margin-top:10px">${lieB('Tee','Tee shot')}${lieB('Fairway','Fairway')}${lieB('Rough','Rough')}${lieB('Sand','Bunker')}</div>
+   <div class="chips sm" style="margin-top:8px">${condB('','Normal')}${condB('wet','Wet')}${condB('firm','Firm')}</div>
+   <div class="wxl" id="wxl">${wx}${U.wxErr?` <span class="warn">${esc(U.wxErr)}</span>`:''}</div>
+   <details style="margin-top:6px" ${ov!==''?'open':''}><summary>Overrides: distance, wind, temperature</summary>
+    <div class="two"><div><label class="lbl" for="ovrD">Distance to target (yds)</label><input id="ovrD" type="number" inputmode="numeric" min="1" max="700" placeholder="${ci.H?'live from GPS':ci.cy?ci.cy+' from the tee':'type yards'}" value="${esc(ov)}"></div>
+     <div><label class="lbl" for="wind">Wind mph</label><input id="wind" type="number" inputmode="numeric" min="0" max="50" value="${esc(I.wind)}"></div></div>
+    <div class="two"><div><label class="lbl" for="temp">Temp °F</label><input id="temp" type="number" inputmode="numeric" min="20" max="115" value="${esc(I.temp)}"></div><div style="align-self:end">${ov!==''?'<button class="btn sm" data-a="ovrClr">Use live distance</button>':''}</div></div>
+    ${!ci.H||!S.wx?`<label class="lbl">Wind direction</label>${chips('wdir',[['into','Into you'],['intox','Into & across'],['across','Across'],['helpx','Helping & across'],['help','Helping']],I.wdir,1)}`:'<p class="hint">Wind direction comes from the weather and your line to the target.</p>'}
+   </details></div>`}
+function vPickHole(){const c=curC();return `<div class="card"><p>Pick a hole at ${esc(c?c.name:'this course')}.</p><button class="btn pri" data-a="chg">Choose hole</button></div>`}
+
+/* course / hole override sheet */
+function openChg(cid){const c=cid?courseById(cid):curC();
+  if(!c||cid==='__list'){const list=(CD?CD.courses:[]).slice().sort((a,b)=>mappedN(b)-mappedN(a));
+    $('#sheet').innerHTML=`<div class="sheet" data-a="close"><div class="in"><div class="row"><h2 style="font-size:24px">Course</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div>
+    ${S.gps===true?`<button class="btn wide" style="margin-top:10px" data-a="autoC">Detect automatically from GPS</button>`:''}
+    <div class="bagl" style="margin-top:10px">${list.map(x=>`<button class="btn" style="text-align:left" data-a="pickC" data-v="${esc(x.id)}"><b>${esc(x.name)}</b><br><span class="mut" style="font-weight:400;font-size:14px">${esc(x.city||'')}${mappedN(x)?` · ${mappedN(x)} holes mapped`:' · not mapped yet (par and yards only)'}</span></button>`).join('')||'<p class="hint">No course maps on this phone yet. Load them in Settings.</p>'}</div>
+    <button class="btn wide" style="margin-top:12px" data-a="noCourse">No course: type the distance (v3 mode)</button></div></div>`;return}
+  const N=nHoles(c);
+  $('#sheet').innerHTML=`<div class="sheet" data-a="close"><div class="in"><div class="row"><h2 style="font-size:22px">${esc(c.name)}</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div>
+   <p class="hint">Pick the hole. GPS still moves you on when you reach the next tee.</p>
+   <div class="holes">${Array.from({length:N},(_,i)=>i+1).map(n=>`<button class="chip ${S.round.cid===c.id&&S.round.hole===n?'on':''} ${hmap(c,n)?'':'unm'}" data-a="pickH" data-c="${esc(c.id)}" data-v="${n}">${esc(hlabel(c,n))}</button>`).join('')}</div>
+   <p class="hint">Faded holes aren't mapped yet: par and card yards only.</p>
+   <button class="btn wide" style="margin-top:10px" data-a="chgList">Other course</button></div></div>`}
+
+/* ---------- live refresh while walking: only the parts that change ---------- */
+function wxlHTML(){return (S.wx?`${S.wx.spd} mph from the ${card16(S.wx.from)}${S.wx.gust>S.wx.spd+2?` (gusts ${S.wx.gust})`:''} · ${S.wx.temp}°F <span class="mut">at ${hhmm(S.wx.t)}</span>`:U.wxBusy?'Getting weather…':gpsFresh()?'Weather loads with your GPS fix':`No weather yet: calm and 70°F assumed <button class="lnk" data-a="wx">get weather</button>`)+(U.wxErr?` <span class="warn">${esc(U.wxErr)}</span>`:'')}
+function gps0HTML(){const c=detectCourse&&GPS.pos?detectCourse(GPS.pos):null;
+  return `${CD?`<button class="lnk" data-a="chgList">Pick a course</button> · `:''}${S.gps===true?(gpsFresh()?(c?`GPS on · at ${esc(c.name)}`:'GPS on · not at a mapped course'):(GPS.err||'Waiting for GPS…')):S.gps===false?`GPS off <button class="lnk" data-a="gpsOn">turn on</button>`:`<button class="lnk" data-a="gpsOn">Use GPS</button>`}`}
+function live(){if(U.tab!=='caddie'||!setupDone())return;const cm=!!(S.round.cid&&curC());
+  if(cm!==U.cm||(cm&&hkey()!==U.hk)||!$('#out')){rerender();return}
+  if(!cm){const g=$('#gps0');if(g)g.innerHTML=gps0HTML();return}
+  const set=(id,h)=>{const e=$(id);if(e&&e.dataset.h!==h){e.innerHTML=h;e.dataset.h=h}};set('#ctx',ctxHTML());set('#dist',distHTML());set('#wxl',wxlHTML());vResult()}
+const rerenderSoft=()=>{const a=document.activeElement;if(a&&(a.tagName==='INPUT'||a.tagName==='SELECT')&&U.tab==='caddie'){live();return}rerender()};
+
+/* ---------- course-mode result: club big, at most three advice notes, the rest one tap away ---------- */
+function resultCourse(rc,I,ci){
+  if(!rc)return `<div class="card mut">No pick for this spot yet.</div>`;
+  const src=wxSource(I),asm=(src?`<div class="asm">${esc(src)}</div>`:'')+(rc.asm.length?`<div class="asm">Left blank, so I assumed: ${rc.asm.join(', ')}.</div>`:'');
+  if(rc.mode!=='full')return resultHTML(rc,I);
+  const T=rc.two,usePart=T&&T.rec===T.part,p=rc.pick,c=usePart?T.hi:p.club,W=whyLines(rc),tips=usePart?[partialHow(T.hi,rc.CC(T.hi),rc.plays)]:howTo(rc,I.lie),notes=hazNotes(rc);
+  const sub=[[c.brand,c.model].filter(Boolean).join(' '),c.loft!==''?c.loft+'°':''].filter(Boolean).map(esc).join(' · ');
+  const line=`${rc.D} ${ci.b.pin?'to the pin':'to center'}${rc.bend?' around the corner':''}${rc.plays!==rc.D?` · plays ${rc.plays}`:''}${rc.wTxt?` · ${esc(rc.wTxt)}`:''}`;
+  const cnd=condTxt(rc.cnd)?`<div class="cond">${esc(condTxt(rc.cnd))}</div>`:'';
+  const list=rc.cand.slice(0,5),mx=Math.max(...list.map(x=>Math.abs(x.exp-p.exp)),0.3),risk=x=>[x.water>=0.03?Math.round(x.water*100)+'% water':'',x.ob>=0.02?Math.round(x.ob*100)+'% OB':'',x.bunker>=0.05?Math.round(x.bunker*100)+'% bunker':'',x.trees>=0.05?Math.round(x.trees*100)+'% trees':''].filter(Boolean).join(' · ');
+  const sh=usePart?T.part:p;
+  return `<div class="rec"><div class="k">Caddie${ci.b.est?' · estimated position':''}${ci.b.src==='gps'?'':''}</div><div class="club">${nm(c)}${usePart?' <span style="font-size:.55em;color:#f1d68e">partial swing</span>':''}</div>${sub?`<div class="sub">${sub}</div>`:''}
+   <p style="margin-top:8px">Aim ${aimText(sh.aimY,rc)}. ${line}.</p>
+   ${rc.reach?'':`<div class="cond">Can't reach the green from here: this is the best advancing shot, leaving about ${sh.leave} yds.</div>`}
+   ${notes.length?`<ul class="notes">${notes.map(n=>`<li>${n.t}</li>`).join('')}</ul>`:''}
+   <div class="why"><p><b>Why:</b> ${T?twoWhy(rc):W.lead}${rc.adj?` Picked over the ${nm(rc.adj.from.club)} because ${rc.adj.why}.`:''}</p></div>
+   ${T?twoHTML(rc,I):''}
+   <details class="more"><summary>Club up / down, how to hit it, other clubs</summary>
+    <div class="stats"><div><b>${usePart?rc.plays:rc.CC(c)}</b><span>${usePart?'target carry':'your carry'+(rc.CC(c)!==clubCarry(c)?' today':'')}</span></div><div><b>${Math.round(sh.green*100)}%</b><span>hits the green</span></div><div><b>${sh.leave}</b><span>yds left on average</span></div></div>
+    ${risk(sh)?`<p class="sub">Risk with this club: ${risk(sh)}.</p>`:''}
+    <div class="why"><p><b>Club up${T?' (full swing)':''}:</b> ${W.up}</p><p><b>Club down${T?' (full swing)':''}:</b> ${W.dn}</p></div>
+    ${!T&&tips.length?`<h3>How to hit it</h3>${tips.map(t=>`<p>${t}</p>`).join('')}`:''}
+    <h3>Other clubs</h3><div class="opts dk">${list.map(x=>`<div class="opt"><span><b>${esc(x.club.name)}</b><br><span>${x.plays} yds · ${Math.round(x.green*100)}% green</span></span><div class="bar"><i style="width:${x===p?0:Math.max(3,Math.round(Math.abs(x.exp-p.exp)/mx*100))}%"></i></div><em>${x===p?'pick':(x.exp>=p.exp?'+':'−')+Math.abs(x.exp-p.exp).toFixed(2)}</em></div>`).join('')}</div>
+    <p class="sub" style="margin-top:10px">Based on your ${nm(c)} carry of ${clubCarry(c)} yds and typical misses at a ${esc(hcpVal())} index.</p></details>
+   ${cnd}${asm}</div>`}
+
+/* ---------- Settings: course maps, tees, GPS ---------- */
+function vCourseSettings(){const n=CD?CD.courses.length:0,m=CD?CD.courses.filter(c=>mappedN(c)).length:0,h=CD?CD.courses.reduce((s,c)=>s+mappedN(c),0):0;
+  const tees=[...new Set((CD?CD.courses:[]).flatMap(c=>(c.tees||[]).map(t=>t.name)))];
+  return `<div class="card"><h3 style="font-size:19px">Course maps</h3>
+   <p class="hint">${CD?`On this phone: maps from ${esc(new Date(+CD.ver).toLocaleString())} · ${n} courses, ${m} mapped (${h} holes).`:'No course maps on this phone yet.'}${U.cdPub?` Published file: ${esc(new Date(U.cdPub).toLocaleString())}${CD&&U.cdPub<+CD.ver?' (older than yours, so yours were kept)':''}.`:U.cdOff?' Couldn\'t reach the published file (offline?).':''}</p>
+   ${U.cdMsg?`<p class="ok">${esc(U.cdMsg)}</p>`:''}
+   <div class="row" style="margin-top:10px"><button class="btn" data-a="cdCheck">Check for updates</button><label class="btn" style="display:inline-flex;align-items:center" for="mapf">Load maps file</label><input id="mapf" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px"></div>
+   ${U.mapErr?`<p class="err">${esc(U.mapErr)}</p>`:''}
+   ${U.mapImp?`<div class="card need" style="margin:12px 0 0"><b>Load these course maps?</b><p class="hint">${U.mapImp.courses.length} courses, ${U.mapImp.courses.filter(c=>mappedN(c)).length} with maps, made ${esc(new Date(+U.mapImp.ver||0).toLocaleString())}.${CD&&+U.mapImp.ver<+CD.ver?' <b>This file is older than the maps on this phone.</b>':''}</p><div class="row" style="margin-top:8px"><button class="btn pri" data-a="mapOk">Load maps</button><button class="btn" data-a="mapNo">Cancel</button></div></div>`:''}
+   <label class="lbl" for="teeSel">Tees you play <span class="mut" style="font-weight:400">(optional)</span></label><select id="teeSel"><option value="">Course default</option>${tees.map(t=>`<option ${S.prof.tee===t?'selected':''}>${esc(t)}</option>`).join('')}</select>
+   <p class="hint">Used for card yardages and the tee pin where a course has one.</p></div>
+  <div class="card"><h3 style="font-size:19px">GPS</h3><p class="hint">${S.gps===true?'On: live yardages while the app is open. Nothing is stored or sent; it stops when you leave the app.':S.gps===false?'Off: manual mode.':'Not set up yet.'}</p>
+   <div class="row" style="margin-top:8px">${S.gps===true?'<button class="btn" data-a="gpsOff">Turn GPS off</button>':'<button class="btn pri" data-a="gpsOn">Turn GPS on</button>'}</div></div>`}
+
 /* ---------- views ---------- */
 const chips=(key,opts,cur,tog)=>`<div class="chips">${opts.map(([v,l])=>`<button class="chip ${String(cur)===String(v)?'on':''}" data-a="inp" data-k="${key}" data-v="${v}" ${tog?'data-tog="1"':''} aria-pressed="${String(cur)===String(v)}">${l}</button>`).join('')}</div>`;
 
@@ -315,8 +640,8 @@ function vSetup(){const h=hcpVal()!=null,b=swing().length>0,inc=S.bag.map((c,i)=
    ${inc.length?`<div class="step"><i>3</i><div><b>Finish these clubs</b><p class="hint">Each club needs its missing details before the caddie runs.</p><div class="bagl" style="margin-top:8px">${inc.map(x=>`<button class="btn" style="text-align:left" data-a="edit" data-v="${x.i}">${nm(x.c)}: add ${x.m.join(', ')}</button>`).join('')}</div></div></div>`:''}
   </div></div>`}
 
-function vCaddie(){if(!setupDone())return vSetup();const I=S.inp;
-  return `<div class="card"><label class="lbl" for="D" style="margin-top:0">Yards to the center of the green</label>
+function vCaddie(){if(!setupDone())return vSetup();if(S.round.cid&&curC())return vCourse();const I=S.inp;
+  return `${CD||S.gps!=null?`<div class="ctx0" id="gps0">${gps0HTML()}</div>`:''}<div class="card"><label class="lbl" for="D" style="margin-top:0">Yards to the center of the green</label>
   <div class="yd"><button data-a="bump" data-v="-5" aria-label="minus 5">−5</button><button data-a="bump" data-v="-1" aria-label="minus 1">−1</button>
   <input id="D" type="number" inputmode="numeric" min="1" max="400" placeholder="—" value="${esc(I.D)}"><button data-a="bump" data-v="1" aria-label="plus 1">+1</button><button data-a="bump" data-v="5" aria-label="plus 5">+5</button></div>
   <label class="lbl">Lie</label>${chips('lie',[['Tee','Tee box'],['Fairway','Fairway'],['Rough','Rough'],['Sand','Bunker']],I.lie)}
@@ -342,7 +667,7 @@ function resultHTML(rc,I){
     return `<div class="rec"><div class="k">Outside full-swing range</div><div class="club">No full swing gets there</div><p class="sub">${line}</p>
     <div class="why"><p><b>Why:</b> it plays ${rc.plays}, and your longest club from ${rc.cnd.lie==='Tee'?'the tee':'this lie'} is ${nm(L)} at ${rc.CC(L)}${rc.CC(L)!==clubCarry(L)?` today (${clubCarry(L)} normally)`:''}. Swinging harder to reach it adds misses, not yards.</p></div>
     <h3>Your options</h3><p><b>Advance it:</b> ${nm(L)} leaves about ${leave} yds.</p>
-    ${lay&&lay.lv>0?`<p><b>Lay up to a full wedge:</b> ${nm(lay.c)} (${rc.CC(lay.c)}) leaves about ${lay.lv} yds, ${lay.g<=5?'right on':'close to'} your full ${nm(lay.w)} (${rc.CC(lay.w)}).</p>`:''}
+    ${lay&&lay.lv>0&&lay.g<=15?`<p><b>Lay up to a full wedge:</b> ${nm(lay.c)} (${rc.CC(lay.c)}) leaves about ${lay.lv} yds, ${lay.g<=5?'right on':'close to'} your full ${nm(lay.w)} (${rc.CC(lay.w)}).</p>`:''}
     <p class="sub">Enter the yardage you have left after this shot for a full-swing pick.</p>${cnd}${asm}</div>`}
   if(rc.mode==='short'){const s=rc.shortest,C=rc.CC(s),P=rc.plays,rat=P/C,cl=CLOCK.slice().sort((a,b)=>Math.abs(a[0]-rat)-Math.abs(b[0]-rat))[0],lob=has('lw')||has('sw')||s,tips=[];
     if(I.lie==='Sand')tips.push(`<b>Splash it out with ${nm(lob)}</b>: open the face, ball forward, hit the sand about 2 inches behind the ball and finish your swing. About a ${P<=15?"9 o'clock":P<=25?"10 o'clock":'full'} swing for ${P} yds.`);
@@ -373,7 +698,9 @@ function twoHTML(rc,I){const T=rc.two,F=T.full,P=T.part,pc=v=>Math.round(v*100)+
    <p style="margin:0"><b style="color:#f1d68e">${ttl}</b>${x===T.rec?' · <b style="color:#f1d68e">caddie\'s call</b>':''}</p><p style="font-size:15px">${how}</p>
    <p style="font-size:14px;color:#cfd6e2">${pc(x.green)} hits the green · leaves ${x.leave} yds on average · ${x===T.rec?'best':'+'+Math.abs(F.exp-P.exp).toFixed(2)+' strokes'}</p></div>`;
   return `<h3>Two ways to play it</h3>${row(F,`Full ${F.club.name} (${rc.CC(F.club)})`,ft)}${row(P,`Partial ${T.hi.name} (full is ${rc.CC(T.hi)})`,partialHow(T.hi,rc.CC(T.hi),rc.plays))}`}
-function vResult(){const o=$('#out');if(o)o.innerHTML=resultHTML(caddieRec(S.inp),S.inp)}
+function vResult(){const o=$('#out');if(!o)return;
+  if(S.round.cid&&curC()){const ci=courseInputs();if(!ci){o.innerHTML='';return}const rc=caddieRec(ci.I,ci.G);o.innerHTML=ci.G?resultCourse(rc,ci.I,ci):resultHTML(rc,ci.I);return}
+  o.innerHTML=resultHTML(caddieRec(S.inp,null),S.inp)}
 
 function vBag(){sortBag();const n=S.bag.length;
   if(!n)return `<div class="card"><h2 style="font-size:28px">My Bag</h2><p class="hint">Add your clubs driver to putter: type, brand, model, loft and carry. Nothing is filled in for you.</p><button class="btn pri wide" style="margin-top:12px" data-a="add">Add my first club</button><p class="hint">Have a saved bag file? Import it in Settings.</p></div>`;
@@ -392,6 +719,7 @@ function vMe(){const P=S.prof,h=hcpVal();
   <label class="lbl" for="hcp">Handicap index</label><input id="hcp" type="number" inputmode="decimal" step="0.1" min="-10" max="54" placeholder="Required" value="${esc(P.hcp)}">
   ${String(P.hcp).trim()!==''&&h==null?'<p class="err">Enter an index between −10 and 54.</p>':'<p class="hint">Sets how wide your misses are in the caddie\'s shot pattern.</p>'}
   <label class="lbl">In wet conditions</label><div class="chips"><button class="chip ${P.wetIrons?'on':''}" data-a="prof" data-k="wetIrons" data-v="1">Prefer irons when in range</button><button class="chip ${!P.wetIrons?'on':''}" data-a="prof" data-k="wetIrons" data-v="0">No preference</button></div></div>
+  ${vCourseSettings()}
   <div class="card"><h3 style="font-size:19px">Save or move your bag</h3><p class="hint">Your bag lives only in this browser on this phone. Export it to a file to keep a backup or load it on a new phone or browser.</p>
   <div class="row" style="margin-top:10px"><button class="btn pri" data-a="export" ${S.bag.length?'':'disabled'}>Export my bag</button><label class="btn" style="display:inline-flex;align-items:center" for="impf">Import a bag file</label><input id="impf" type="file" accept=".json,application/json,text/plain" style="position:absolute;opacity:0;width:1px;height:1px"></div>
   <div id="xio">${U.exp?`<p class="hint">If the download didn't start, copy this text and save it in Notes or a file:</p><textarea id="expt" readonly>${esc(U.exp)}</textarea><button class="btn sm" style="margin-top:6px" data-a="copy">Copy bag text</button><span class="ok" id="copied"></span>`:''}</div>
@@ -399,7 +727,7 @@ function vMe(){const P=S.prof,h=hcpVal();
   ${U.impErr?`<p class="err">${esc(U.impErr)}</p>`:''}
   ${U.imp?`<div class="card need" style="margin:12px 0 0"><b>${S.bag.length?'Replace your bag?':'Load this bag?'}</b><p class="hint">This file has ${U.imp.bag.length} clubs${U.imp.prof.hcp!==''?` and index ${esc(U.imp.prof.hcp)}`:''}, exported ${esc(U.imp.date||'—')}.${S.bag.length?` Your current ${S.bag.length} clubs will be replaced.`:''}</p><div class="row" style="margin-top:8px"><button class="btn pri" data-a="impOk">${S.bag.length?'Replace my bag':'Load bag'}</button><button class="btn" data-a="impNo">Cancel</button></div></div>`:''}
   ${U.impDone?`<p class="ok" style="margin-top:10px">${esc(U.impDone)}</p>`:''}</div>
-  <div class="card"><h3 style="font-size:17px">How the caddie picks</h3><p class="hint">Same logic as the Par Chasers TX caddie: for every club and nine aim lines it simulates 160 shots sized to your index and the club's typical miss, adjusts for wind, temperature and conditions, and picks the lowest expected score. No maps or course GPS: the green is a hazard-free target. Your location is used only when you tap Get current weather, rounded to about a kilometer, to look up wind and temperature from Open-Meteo. If the shot plays more than 5 yds past your longest club, or more than 5 yds inside your shortest full wedge, it gives options or a partial swing instead of a pick.</p></div>
+  <div class="card"><h3 style="font-size:17px">How the caddie picks</h3><p class="hint">Same logic as the Par Chasers TX caddie: for every club and nine aim lines it simulates 160 shots sized to your index and the club's typical miss, adjusts for wind, temperature and conditions, and picks the lowest expected score. On a mapped hole it also prices water, bunkers, trees, OB and doglegs from the Par Chasers course maps and aims at your pin. With no course it treats the green as a hazard-free target. Your location stays on this phone; only a position rounded to about a kilometer goes to Open-Meteo for wind and temperature. With no course, if the shot plays more than 5 yds past your longest club, or more than 5 yds inside your shortest full wedge, it gives options or a partial swing instead of a pick.</p></div>
   <div class="card"><button class="btn wide" data-a="reset" ${S.bag.length?'':'disabled'}>Clear my bag</button></div>`}
 
 /* ---------- club editor ---------- */
@@ -449,14 +777,32 @@ function parseBag(txt){let o;try{o=JSON.parse(txt)}catch(e){throw new Error("Tha
 function tryImport(txt){U.impErr='';U.impDone='';U.imp=null;try{U.imp=parseBag(txt)}catch(e){U.impErr=e.message}render()}
 
 /* ---------- render + events ---------- */
-function render(){$('#app').innerHTML=({caddie:vCaddie,bag:vBag,me:vMe}[U.tab])();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===U.tab));if(U.tab==='caddie')vResult()}
-let t;const later=()=>{clearTimeout(t);t=setTimeout(()=>{save();vResult()},180)};
+function render(){U.cm=!!(S.round.cid&&curC());U.hk=U.cm?hkey():'';$('#app').innerHTML=({caddie:vCaddie,bag:vBag,me:vMe}[U.tab])();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===U.tab));if(U.tab==='caddie')vResult()}
+let t;const later=()=>{clearTimeout(t);t=setTimeout(()=>{save();if(U.cm)live();else vResult()},180)};
 document.addEventListener('click',e=>{const tb=e.target.closest('nav button');if(tb){U.tab=tb.dataset.tab;U.exp=null;U.impDone='';render();window.scrollTo(0,0);return}
   const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a,v=el.dataset.v;
   if(a==='close'){if(el.classList.contains('sheet')&&e.target!==el)return;closeSheet();return}
   if(a==='tab'){U.tab=v;render();window.scrollTo(0,0);return}
   if(a==='inp'){const k=el.dataset.k;S.inp[k]=el.dataset.tog&&String(S.inp[k])===v?'':(k==='par'?+v:v);save();const y=window.scrollY;render();window.scrollTo(0,y);return}
-  if(a==='wx'){getWx();return}
+  if(a==='wx'){if(gpsFresh())fetchWx(GPS.pos.lat,GPS.pos.lng);else getWx();return}
+  if(a==='gpsOn'){S.gps=true;save();GPS.err='';gpsStart();GPS.err=GPS.err||'Waiting for a GPS fix…';rerender();return}
+  if(a==='gpsOff'){S.gps=false;save();gpsStop();GPS.pos=null;render();return}
+  if(a==='chg'){openChg();return}
+  if(a==='chgList'){openChg('__list');return}
+  if(a==='pickC'){openChg(v);return}
+  if(a==='pickH'){const cid=el.dataset.c;if(S.round.cid!==cid){S.round.cid=cid;S.round.hole=0}S.round.off=false;S.round.lock=true;setHole(+v);save();closeSheet();render();return}
+  if(a==='noCourse'){S.round.cid=null;S.round.off=true;S.round.lock=false;save();closeSheet();render();return}
+  if(a==='autoC'){S.round.off=false;S.round.lock=false;detect();save();closeSheet();render();return}
+  if(a==='pin'){U.pin={key:hkey(),mode:v};rerender();return}
+  if(a==='pinN'){const ci=courseInputs();if(!ci||!ci.H)return;const A=pinAxis(ci.H);if(!A)return;let off=pinOffNow(ci.H);if(off==null){const w=toXY(A.f,ci.H.green.c);off=(w.x*A.u.x+w.y*A.u.y)*1.09361}
+    U.pin={key:hkey(),mode:'x',off:Math.max(-3,Math.min(A.len+3,off+ +v))};U.fineOpen=true;rerender();return}
+  if(a==='pinClr'){U.pin=null;rerender();return}
+  if(a==='clie'){U.lieMan={key:hkey(),lie:v,at:gpsFresh()?GPS.pos:null};rerender();return}
+  if(a==='ccond'){S.inp.cond=v;save();rerender();return}
+  if(a==='ovrClr'){U.ovr=null;rerender();return}
+  if(a==='cdCheck'){U.cdMsg='Checking…';render();fetchCourses().then(()=>{if(U.cdMsg==='Checking…')U.cdMsg=U.cdOff?'':'You already have the latest maps.';if(U.tab==='me')render()});return}
+  if(a==='mapOk'){CD=U.mapImp;U.mapImp=null;saveCD();U.cdMsg=`Loaded ${CD.courses.length} courses.`;if(GPS.pos)detect();render();return}
+  if(a==='mapNo'){U.mapImp=null;render();return}
   if(a==='cmp'){startCmp();return}
   if(a==='cmpClose'){if(el.classList.contains('sheet')&&e.target!==el)return;stopCmp();return}
   if(a==='cmpLock'){if(CMP.h==null)return;S.wx.aim=Math.round(CMP.h);S.inp.wdir=relDir(S.wx.from,S.wx.aim);save();stopCmp();rerender();return}
@@ -482,12 +828,18 @@ document.addEventListener('click',e=>{const tb=e.target.closest('nav button');if
 document.addEventListener('input',e=>{const id=e.target.id;
   if(id==='D'||id==='wind'||id==='temp'){S.inp[id]=e.target.value;later()}
   if(id==='hcp'){S.prof.hcp=e.target.value.trim();save()}
+  if(id==='ovrD'){const v=e.target.value.trim();U.ovr=v===''?null:{key:hkey(),D:v};clearTimeout(t);t=setTimeout(()=>live(),250)}
+  if(id==='pinOff'){const v=e.target.value.trim();U.pin=v===''?null:{key:hkey(),mode:'x',off:+v};U.fineOpen=true;clearTimeout(t);t=setTimeout(()=>live(),250)}
   if(e.target.dataset.ball!=null&&U.rg){U.rg.cur[+e.target.dataset.ball]=e.target.value;rUpd()}});
 document.addEventListener('change',e=>{
   if(e.target.id==='hcp'){const y=window.scrollY;render();window.scrollTo(0,y)}
+  if(e.target.id==='teeSel'){S.prof.tee=e.target.value;save();if(GPS.pos)detect()}
+  if(e.target.id==='pinOff'||e.target.id==='ovrD'){live()}
+  if(e.target.id==='mapf'&&e.target.files[0]){U.mapErr='';U.mapImp=null;const r=new FileReader();r.onload=()=>{let d=null;try{d=JSON.parse(String(r.result))}catch(err){}if(!okCD(d))U.mapErr="That isn't a Par Chasers course maps file (courses.json).";else U.mapImp=d;render()};r.readAsText(e.target.files[0])}
   if(e.target.id==='impf'&&e.target.files[0]){const r=new FileReader();r.onload=()=>tryImport(String(r.result));r.onerror=()=>{U.impErr='Could not read that file.';render()};r.readAsText(e.target.files[0])}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
 render();
+fetchCourses();if(S.gps===true)gpsStart();
 }
 </script>
 </body>
